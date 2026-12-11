@@ -145,7 +145,7 @@ Each market row carries `shapes`, what the pair allows on the market:
 - `collar`: a physical collar.
 - `cash`: `{ "type": "none" }`, or `{ "type": "legs", min_legs, max_legs, max_ratio }`: cash packages of `min_legs..=max_legs` legs with every `|ratio|` at most `max_ratio`; `1 <= min_legs <= max_legs <= 4`, `1 <= max_ratio <= 4`.
 
-Every package goes to the one market of its pair and expiry. A market that allows nothing is not listed. An RFQ for a package the market does not allow fails with `package_not_allowed`.
+Every package goes to the one market of its pair and expiry. A market that opens nothing, such as one created before structures (on-chain `position_types` `0`), stays in HTTP `/api/v1/markets?active=false` with `status` `closed` and empty `shapes` while it can still hold positions. Its positions settle as usual, and nothing new opens on it. WS `Snapshot` and `Markets` list only `active` markets, so they leave it out. An RFQ for a package the market does not allow fails with `package_not_allowed`.
 
 > **Size rules.** `size_rule = { min_size, max_size, step }` is in underlying atoms, keyed by underlying mint. A valid `quantity` satisfies `min_size <= quantity <= max_size` and `(quantity - min_size) % step == 0`. If a market's underlying mint has no configured rule, `RfqRequest` is rejected with `missing_size_rule_for_underlying_mint`. `GetMarketDescriptors` and `GetTokens` fail the whole request if any active market lacks a rule. `GetTokens` returns the same rule on each underlying token.
 

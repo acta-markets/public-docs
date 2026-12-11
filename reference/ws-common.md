@@ -176,7 +176,7 @@ refused when the frame is parsed. A cash package fits when its leg count is in `
 and every leg's `|ratio|` is at most `max_ratio`.
 
 `shapes` lists what the pair allows on the market. Every package, collars included, trades in the
-one market of its pair and expiry. A market that allows nothing is not listed.
+one market of its pair and expiry. A market that opens nothing, such as one created before structures (on-chain `position_types` `0`), stays in HTTP `/api/v1/markets?active=false` with `status` `closed` and empty `shapes` while it can still hold positions. Its positions settle as usual, and nothing new opens on it. WS `Snapshot` and `Markets` list only `active` markets, so they leave it out.
 
 WS responses (`Snapshot`, `Markets`) contain only `active` markets.
 

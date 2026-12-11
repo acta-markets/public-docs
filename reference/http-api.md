@@ -318,7 +318,7 @@ Query (all optional):
 
 `shapes` lists what the pair allows on the market: `physical_single` (one physical option),
 `collar`, and cash packages of `cash.min_legs` to `cash.max_legs` legs with every `|ratio|` at most
-`cash.max_ratio` (`cash` is `none` for no cash packages), as in [`ShapeSet`](ws-common.md#marketinfo). A market that allows nothing is not listed. `settlement_price` is `null`
+`cash.max_ratio` (`cash` is `none` for no cash packages), as in [`ShapeSet`](ws-common.md#marketinfo). A market that opens nothing, such as one created before structures (on-chain `position_types` `0`), stays in HTTP `/api/v1/markets?active=false` with `status` `closed` and empty `shapes` while it can still hold positions. Its positions settle as usual, and nothing new opens on it. WS `Snapshot` and `Markets` list only `active` markets, so they leave it out. `settlement_price` is `null`
 until the market is settled, then the 1e9-scaled price.
 
 | `status` | Meaning |

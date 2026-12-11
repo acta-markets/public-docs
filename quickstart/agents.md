@@ -29,8 +29,9 @@ await ws.waitForAuthenticated(30_000);
 ```
 
 The same key signs the auth challenge and the sponsored transactions, so it controls the wallet's
-funds. Use a dedicated wallet funded only with what the agent may trade. On devnet the faucet funds a
-new wallet once; see [Sandbox](../reference/sandbox.md).
+funds. Use a dedicated wallet funded only with what the agent may trade. On devnet the venue funds a
+new wallet with SOL, USDC-Dev and test assets at its first sign-in, and tops it up later when a
+balance is low; see [Sandbox](../reference/sandbox.md).
 
 The SDK reconnects, authenticates again (resume first, a fresh signature after `session_expired`),
 resubscribes and re-reads open RFQs and positions on its own. The agent does not handle any of that.

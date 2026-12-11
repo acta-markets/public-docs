@@ -41,7 +41,13 @@ An Acta admin then executes the `RegisterMaker` on-chain instruction. This instr
 
 You need devnet SOL for transaction fees and devnet USDC for premium and collateral.
 
-**Devnet SOL:**
+**Acta devnet faucet:**
+
+The venue funds a new devnet wallet with SOL, USDC-Dev and test assets. A taker wallet gets them at its first sign-in. A `maker_owner` wallet gets them when it first opens its quote session on `/maker`. You can connect (step 5) before you deposit (step 4) to get these funds. Later, the faucet tops up a wallet when a balance is low and the wallet signs in or opens a quote session again. The faucet has per-IP and daily limits.
+
+If the faucet does not fund your wallet, use the public faucets below.
+
+**Devnet SOL (public faucet):**
 
 1. Open the Solana faucet: https://faucet.solana.com/
 2. Select Devnet.
@@ -56,7 +62,7 @@ You can also use the CLI:
 solana airdrop 2 --url devnet
 ```
 
-**Devnet USDC:**
+**Devnet USDC (public faucet):**
 
 1. Open the SPL Token Faucet: https://spl-token-faucet.com/?token-name=USDC-Dev
 2. Connect your wallet.
@@ -90,7 +96,7 @@ Authentication uses the same Ed25519 challenge-response as production.
 
 | Feature | Details |
 |---------|---------|
-| Markets | Created by the Acta team; SOL/USDC pairs are typical. Each market row lists the `shapes` it accepts: single options, collars and cash packages |
+| Markets | Created by the Acta team. Read the live list with [`GetTokenMarketsInfo`](taker-api.md#tokenmarketsinfo) or HTTP [`/api/v1/tokens`](http-api.md#get-apiv1tokens). Each market row lists the `shapes` it accepts: single options, collars and cash packages |
 | Rate limits | Same as production. See [Rate limits and admission](ws-common.md#rate-limits-and-admission) |
 | Caps | Test values; may differ from production |
 | Indicative pricing | Supported |
