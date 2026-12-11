@@ -2,7 +2,7 @@
 
 Payloads illustrate wire shapes. Replace abbreviated signatures and past timestamps with real values; request/session/RFQ IDs must be UUIDs and order IDs must decode to 32 bytes. These examples are not transactions to send unchanged.
 
-Every frame is closed: all fields are present, absent facts are tagged unions (`null` only as `next_cursor` on the last page), and state-dependent shapes are tagged unions. The field reference is in [`../reference/maker-api.md`](../reference/maker-api.md).
+Every frame is closed: all fields are present, a value that may be absent is a nullable field, and state-dependent shapes are tagged unions. The field reference is in [`../reference/maker-api.md`](../reference/maker-api.md).
 
 Example clock: the session starts at Unix time `1710000000`. The venue window from `Welcome` is `min_quote_validity_seconds = 60` and `settlement_buffer_seconds = 50`.
 
@@ -50,11 +50,11 @@ Example clock: the session starts at Unix time `1710000000`. The venue window fr
     "min_quote_validity_seconds": 60,
     "settlement_buffer_seconds": 50,
     "rate_limits": {
-      "connection": { "type": "bucket", "per_second": 30, "burst": 60 },
-      "wallet": { "type": "unlimited" },
-      "rfqs": { "type": "unlimited" },
-      "queries": { "type": "bucket", "per_second": 20, "burst": 40 },
-      "liquidity_provider": { "type": "shared", "per_second": 1000, "burst": 2000 }
+      "connection": { "per_second": 30, "burst": 60 },
+      "wallet": { "per_second": 0, "burst": 0 },
+      "rfqs": { "per_second": 0, "burst": 0 },
+      "queries": { "per_second": 20, "burst": 40 },
+      "liquidity_provider": { "per_second": 1000, "burst": 2000 }
     }
   }
 }
@@ -112,26 +112,24 @@ The server verifies the signature by `quote_signing` key.
   "data": {
     "markets": [
       {
-        "pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+        "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
         "underlying_mint": "So11111111111111111111111111111111111111112",
         "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
         "expiry_ts": 1710600000,
-        "is_put": false,
-        "products": [
-          "covered_call",
-          "call_spread"
-        ],
+        "shapes": {
+          "physical_single": true,
+          "collar": false,
+          "cash": { "type": "legs", "min_legs": 1, "max_legs": 2, "max_ratio": 1 }
+        },
         "status": "active",
-        "settlement": {
-          "type": "pending"
-        }
+        "settlement_price": null
       }
     ]
   }
 }
 ```
 
-`products` lists only the pair's products for this market's side. Call markets list `covered_call` and `call_spread`. Put markets list `cash_secured_put`, `put_spread` and `cash_put`.
+`shapes` lists what the pair allows on this market: single physical options, collars, and cash packages of `cash.min_legs` to `cash.max_legs` legs with every `|ratio|` at most `cash.max_ratio` (`cash` is `none` for no cash packages).
 
 ### 5) Subscribe
 
@@ -140,15 +138,21 @@ The server verifies the signature by `quote_signing` key.
   "type": "Subscribe",
   "data": {
     "request_id": "a1b2c3d4-e5f6-4890-abcd-ef1234567890",
-    "products": ["covered_call", "cash_secured_put", "call_spread", "put_spread", "cash_put"],
-    "channels": ["rfqs"],
-    "underlying_mints": [],
-    "quote_mints": []
+    "shapes": {
+      "physical_single": true,
+      "collar": false,
+      "cash": { "type": "legs", "min_legs": 1, "max_legs": 2, "max_ratio": 1 }
+    },
+    "channels": [
+      "rfqs"
+    ],
+    "underlying_mints": { "type": "all" },
+    "quote_mints": { "type": "all" }
   }
 }
 ```
 
-`products` must be nonempty. `[]` in a mint list means every mint. The `Reply` lists the channels added by this request:
+`shapes` is what you quote; RFQ delivery follows it. `{ "type": "all" }` follows every mint, `{ "type": "only", "mints": [...] }` only those; `only` with no mints follows none. The `Reply` lists the channels added by this request:
 
 ```json
 {
@@ -168,29 +172,39 @@ The server verifies the signature by `quote_signing` key.
   "data": {
     "rfq_id": "8f3e7e6a-4f5c-4b7c-9f1d-1f2a3b4c5d6e",
     "market_descriptor": {
-      "chain_id": 0,
       "program_id": "33Ezs5eoa16QyPW8wifnyz2nCyMEcq2crqkVBNjnTE8U",
       "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
       "underlying_mint": "So11111111111111111111111111111111111111112",
       "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-      "expiry_ts": 1710600000,
-      "is_put": false,
-      "collateral_mint": "So11111111111111111111111111111111111111112",
-      "settlement_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+      "expiry_ts": 1710600000
     },
-    "terms": { "type": "covered_call", "strike": "160000000000" },
-    "side": "sell",
+    "terms": {
+      "settlement": "physical",
+      "legs": [
+        {
+          "kind": "call",
+          "strike": "160000000000",
+          "ratio": -1
+        }
+      ]
+    },
     "quantity": "1000000000",
     "expires_at": 1710000050,
     "taker_owner": "5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84",
-    "order_options": [
-      { "type": "covered_call", "strike": "150000000000" },
-      { "type": "covered_call", "strike": "160000000000" }
-    ],
-    "sent_at_ms": 1710000000123
+    "order_options": {
+      "type": "ladder",
+      "strikes": [
+        "160000000000",
+        "150000000000"
+      ]
+    },
+    "deal": { "type": "regular" },
+    "sent_at": 1710000000
   }
 }
 ```
+
+`order_options` is a strike ladder: `strikes[0]` is the requested 160, and you may also quote the same call at 150. `sent_at` is when the server sent the broadcast, in Unix seconds.
 
 ### 7) Quote -> QuoteUpdate live -> selected
 
@@ -201,9 +215,17 @@ The server verifies the signature by `quote_signing` key.
   "type": "Quote",
   "data": {
     "rfq_id": "8f3e7e6a-4f5c-4b7c-9f1d-1f2a3b4c5d6e",
-    "terms": { "type": "covered_call", "strike": "160000000000" },
-    "side": "sell",
-    "price": "5000000000",
+    "terms": {
+      "settlement": "physical",
+      "legs": [
+        {
+          "kind": "call",
+          "strike": "160000000000",
+          "ratio": -1
+        }
+      ]
+    },
+    "price": "-5000000000",
     "valid_until": 1710000120,
     "nonce": "42",
     "order_id": "9d1c2a6a0c2f5e7d9b4d8d8f2a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
@@ -212,7 +234,7 @@ The server verifies the signature by `quote_signing` key.
 }
 ```
 
-`price` is the gross premium per underlying unit, scaled by 1e9. The order ID is `sha256` of a 182-byte [preimage](../reference/maker-api.md#order-id-preimage) for covered calls and cash-secured puts.
+`price` is per package unit, scaled by 1e9, signed from the taker's side: the taker writes the call here, so it receives and the price is negative. The order ID is `sha256` of a 182-byte [preimage](../reference/maker-api.md#order-id-preimage) for a single physical option.
 
 ```json
 {
@@ -224,10 +246,7 @@ The server verifies the signature by `quote_signing` key.
       "type": "live",
       "rfq_version": 2,
       "is_best": true,
-      "best_price": {
-        "type": "quoted",
-        "price": "5000000000"
-      }
+      "best_price": "5000000000"
     }
   }
 }
@@ -245,13 +264,18 @@ The server verifies the signature by `quote_signing` key.
       "type": "selected",
       "rfq_version": 3,
       "taker_owner": "5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84",
-      "price": "5000000000",
+      "price": "-5000000000",
       "quantity": "1000000000",
       "terms": {
-        "type": "covered_call",
-        "strike": "160000000000"
+        "settlement": "physical",
+        "legs": [
+          {
+            "kind": "call",
+            "strike": "160000000000",
+            "ratio": -1
+          }
+        ]
       },
-      "side": "sell",
       "signature_deadline_at": 1710000040
     }
   }
@@ -270,13 +294,9 @@ The server verifies the signature by `quote_signing` key.
       "type": "closed",
       "reason": "filled",
       "winner": {
-        "type": "winner",
         "maker_owner": "A87ysNWAmmqQHafLSQGbYSLhtcV3BjXctR88EWuSobGP",
         "price": "5000000000",
-        "transaction": {
-          "type": "sent",
-          "signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S"
-        }
+        "transaction_signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S"
       },
       "at": 1710000042
     }
@@ -299,12 +319,17 @@ Every participant gets the same close. It ends the RFQ, not your orders: each or
       "rfq_version": 5,
       "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
       "terms": {
-        "type": "covered_call",
-        "strike": "160000000000"
+        "settlement": "physical",
+        "legs": [
+          {
+            "kind": "call",
+            "strike": "160000000000",
+            "ratio": -1
+          }
+        ]
       },
-      "side": "sell",
       "taker_owner": "5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84",
-      "price": "5000000000",
+      "price": "-5000000000",
       "quantity": "1000000000",
       "position_pda": "75NqraLLofiLUpNQg2wUPG6CJpxcaGEZUwuNrnAgvcTP",
       "transaction_signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S",
@@ -316,18 +341,14 @@ Every participant gets the same close. It ends the RFQ, not your orders: each or
 
 The winning maker receives `RfqUpdate` `closed`, then `QuoteUpdate` `filled`, which ends the order.
 
-`filled` is the fill fact: it carries `price` and `quantity`, with no fee or net-premium field. The authoritative net premium is `total_premium` on the `PositionUpdated` row:
+`filled` is the fill fact: it carries `price` and `quantity`, with no fee or premium amount. What the maker paid or received is `side.premium_atoms` on the `PositionUpdated` row:
 
 ```json
 {
   "type": "PositionUpdated",
   "data": {
     "position": {
-      "revision": {
-        "slot": 250000000,
-        "transaction_index": 12,
-        "instruction_index": 1
-      },
+      "revision": { "slot": 250000000, "transaction_index": 12, "instruction_index": 1 },
       "pda": "75NqraLLofiLUpNQg2wUPG6CJpxcaGEZUwuNrnAgvcTP",
       "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
       "underlying_mint": "So11111111111111111111111111111111111111112",
@@ -336,33 +357,31 @@ The winning maker receives `RfqUpdate` `closed`, then `QuoteUpdate` `filled`, wh
       "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "quote_symbol": "USDC",
       "quote_decimals": 6,
-      "terms": {
-        "type": "covered_call",
-        "strike": "160000000000"
+      "side": {
+        "terms": {
+          "settlement": "physical",
+          "legs": [{"kind": "call", "strike": "160000000000", "ratio": 1}]
+        },
+        "premium": "5000000000",
+        "premium_atoms": "5000000",
+        "collateral": { "type": "quote", "atoms": "0" }
       },
-      "side": "sell",
-      "state": "open",
+      "state": { "type": "open" },
       "quantity": "1000000000",
-      "price": "5000000000",
-      "total_premium": "4975000",
       "created_at": 1710000042,
       "expiry_ts": 1710600000,
-      "underlying_price": {
-        "type": "available",
-        "price": "151000000000",
-        "published_at": 1710000010
-      }
+      "underlying_price": { "price": "151000000000", "published_at": 1710000010 }
     },
     "update_type": "created"
   }
 }
 ```
 
-With a premium fee of 50 bps and a volume fee of 10 bps, the gross premium is 5000000 quote atoms. The premium fee is 25000 and the volume fee is 160000. The protocol fee is the smaller one, so `total_premium` is `5000000 - 25000 = 4975000`, which is what the taker received. The maker's cost is the gross `5000000`, and the fee is `5000000 - 4975000 = 25000`. Apply the row only if its `revision` is newer than the stored one for the same `pda`. To have the amounts before the row arrives, compute them locally as described under [Cash settlement and fees](../reference/maker-api.md#cash-settlement-and-fees).
+With a premium fee of 50 bps and a volume fee of 10 bps, the gross premium is 5000000 quote atoms. The premium fee is 25000 and the volume fee is 160000. The protocol fee is the smaller one, so the taker received `5000000 - 25000 = 4975000`. The maker paid the receiver's `4975000` plus the fee, so its row reads `premium_atoms` `5000000`. Apply the row only if its `revision` is newer than the stored one for the same `pda`. To have the amounts before the row arrives, compute them locally as described under [Collateral, fees and settlement](../reference/maker-api.md#collateral-fees-and-settlement).
 
-## Spread session
+## Cash package session
 
-A spread or cash-put RFQ carries its strikes in `terms`. The quote repeats them exactly. On these RFQs `collateral_mint` and `settlement_mint` are both the quote mint.
+A cash package RFQ carries its legs in `terms`, from the taker's side; here the taker sells the 100/120 call spread. `order_options` is `{ "type": "exact" }`: the quote repeats the `terms` exactly. A cash package locks and settles in the quote mint.
 
 ```json
 {
@@ -370,25 +389,33 @@ A spread or cash-put RFQ carries its strikes in `terms`. The quote repeats them 
   "data": {
     "rfq_id": "00000000-0000-0000-0000-000000000001",
     "market_descriptor": {
-      "chain_id": 0,
       "program_id": "33Ezs5eoa16QyPW8wifnyz2nCyMEcq2crqkVBNjnTE8U",
       "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
       "underlying_mint": "So11111111111111111111111111111111111111112",
       "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-      "expiry_ts": 1800086400,
-      "is_put": false,
-      "collateral_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-      "settlement_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+      "expiry_ts": 1800086400
     },
-    "terms": { "type": "call_spread", "lower_strike": "100000000000", "upper_strike": "120000000000" },
-    "side": "sell",
+    "terms": {
+      "settlement": "cash",
+      "legs": [
+        {
+          "kind": "call",
+          "strike": "100000000000",
+          "ratio": -1
+        },
+        {
+          "kind": "call",
+          "strike": "120000000000",
+          "ratio": 1
+        }
+      ]
+    },
     "quantity": "1000000000",
     "expires_at": 1799999800,
     "taker_owner": "5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84",
-    "order_options": [
-      { "type": "call_spread", "lower_strike": "100000000000", "upper_strike": "120000000000" }
-    ],
-    "sent_at_ms": 1799999770000
+    "order_options": { "type": "exact" },
+    "deal": { "type": "regular" },
+    "sent_at": 1799999770
   }
 }
 ```
@@ -398,9 +425,22 @@ A spread or cash-put RFQ carries its strikes in `terms`. The quote repeats them 
   "type": "Quote",
   "data": {
     "rfq_id": "00000000-0000-0000-0000-000000000001",
-    "terms": { "type": "call_spread", "lower_strike": "100000000000", "upper_strike": "120000000000" },
-    "side": "sell",
-    "price": "5000000000",
+    "terms": {
+      "settlement": "cash",
+      "legs": [
+        {
+          "kind": "call",
+          "strike": "100000000000",
+          "ratio": -1
+        },
+        {
+          "kind": "call",
+          "strike": "120000000000",
+          "ratio": 1
+        }
+      ]
+    },
+    "price": "-5000000000",
     "valid_until": 1799999900,
     "nonce": "999",
     "order_id": "0101010101010101010101010101010101010101010101010101010101010101",
@@ -409,26 +449,18 @@ A spread or cash-put RFQ carries its strikes in `terms`. The quote repeats them 
 }
 ```
 
-The order ID is `sha256` of a 190-byte preimage. Admission needs `0 < price < width` and `0 < gross < C`. For this quote, `width` is `20000000000`, `C = 20000000` and the gross premium is `5000000`. Both are in quote atoms for 1 SOL with 9 and 6 decimals. With the same fee rates, the premium fee is 25000, the volume fee is 20000, the protocol fee is 20000 and the net premium is 4980000.
+The order ID is `sha256` of a 224-byte preimage. The price is negative, so you pay and hold the spread on chain; the program admits it because you can gain up to 20 per unit and pay 5. The taker locks its worst case, `20000000` quote atoms for 1 SOL with 9 and 6 decimals; you lock nothing. The gross premium is `5000000`, the volume fee at 10 bps on both locks is 20000, and the taker nets 4980000.
 
-A `cash_put` carries one strike. It executes as a put spread with legs `(0, K)`:
+A cash put is a one-leg cash package, `{ "settlement": "cash", "legs": [{ "kind": "put", "strike": "150000000000", "ratio": 1 }] }` for a taker who buys it.
 
-```json
-{ "type": "cash_put", "strike": "150000000000" }
-```
-
-Spreads and cash puts go from `open` to `settled` only. A settled row carries the cash result:
+Cash packages go from `open` to `settled` only. A settled row carries the cash result in `state.settlement`, and `side` holds your own legs, your signed `premium` and your `collateral`:
 
 ```json
 {
   "type": "PositionUpdated",
   "data": {
     "position": {
-      "revision": {
-        "slot": 250900000,
-        "transaction_index": 3,
-        "instruction_index": 0
-      },
+      "revision": { "slot": 250900000, "transaction_index": 3, "instruction_index": 0 },
       "pda": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
       "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
       "underlying_mint": "So11111111111111111111111111111111111111112",
@@ -437,34 +469,37 @@ Spreads and cash puts go from `open` to `settled` only. A settled row carries th
       "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "quote_symbol": "USDC",
       "quote_decimals": 6,
-      "terms": {
-        "type": "call_spread",
-        "lower_strike": "100000000000",
-        "upper_strike": "120000000000"
+      "side": {
+        "terms": {
+          "settlement": "cash",
+          "legs": [
+            { "kind": "call", "strike": "100000000000", "ratio": 1 },
+            { "kind": "call", "strike": "120000000000", "ratio": -1 }
+          ]
+        },
+        "premium": "5000000000",
+        "premium_atoms": "5000000",
+        "collateral": { "type": "quote", "atoms": "0" }
       },
-      "side": "sell",
-      "state": "settled",
-      "settlement": {
-        "type": "cash",
-        "settlement_price": "110000000000",
-        "holder_payoff": "10000000",
-        "writer_return": "10000000"
+      "state": {
+        "type": "settled",
+        "settlement": {
+          "type": "cash",
+          "settlement_price": "110000000000",
+          "received": { "underlying": "0", "quote": "10000000" }
+        }
       },
       "quantity": "1000000000",
-      "price": "5000000000",
-      "total_premium": "4980000",
       "created_at": 1799999770,
       "expiry_ts": 1800086400,
-      "underlying_price": {
-        "type": "unavailable"
-      }
+      "underlying_price": null
     },
     "update_type": "settled"
   }
 }
 ```
 
-A spread quote the venue refuses carries a specific reason:
+A quote at a price the program would not open carries a specific reason:
 
 ```json
 {
@@ -474,14 +509,14 @@ A spread quote the venue refuses carries a specific reason:
     "order_id": "0101010101010101010101010101010101010101010101010101010101010101",
     "state": {
       "type": "rejected",
-      "reason": "spread_premium_invalid",
-      "message": "gross premium must be positive and below width liability"
+      "reason": "package_premium_invalid",
+      "message": "the program does not open these terms at this price"
     }
   }
 }
 ```
 
-A `buy` side arrives only on the `taker_buy_rfqs` channel, and the maker writes it from Maker PDA custody.
+When the taker holds the package, you write it from Maker PDA custody.
 
 ## Additional scenarios
 
@@ -499,10 +534,15 @@ If the quote remains active instead of being selected, the refresh timer fires a
       "type": "refresh_requested",
       "rfq_version": 4,
       "terms": {
-        "type": "covered_call",
-        "strike": "160000000000"
+        "settlement": "physical",
+        "legs": [
+          {
+            "kind": "call",
+            "strike": "160000000000",
+            "ratio": -1
+          }
+        ]
       },
-      "side": "sell",
       "min_valid_until": 1710000121,
       "reason": "expiring_soon"
     }
@@ -538,8 +578,8 @@ After authentication, restore the quote plane on `/maker`. Ask what the server h
       "rfqs",
       "trades"
     ],
-    "underlying_mints": [],
-    "quote_mints": [],
+    "underlying_mints": { "type": "all" },
+    "quote_mints": { "type": "all" },
     "next_cursor": null
   }
 }
@@ -556,10 +596,16 @@ The server holds `trades`, which the client does not want. Remove it, then subsc
   "type": "Subscribe",
   "data": {
     "request_id": "a1b2c3d4-0000-4000-8000-000000000006",
-    "products": ["covered_call", "cash_secured_put", "call_spread", "put_spread", "cash_put"],
-    "channels": ["rfqs"],
-    "underlying_mints": [],
-    "quote_mints": []
+    "shapes": {
+      "physical_single": true,
+      "collar": false,
+      "cash": { "type": "legs", "min_legs": 1, "max_legs": 2, "max_ratio": 1 }
+    },
+    "channels": [
+      "rfqs"
+    ],
+    "underlying_mints": { "type": "all" },
+    "quote_mints": { "type": "all" }
   }
 }
 ```
@@ -623,25 +669,17 @@ Use [common paging](../reference/ws-common.md#paging) for maker positions. Start
   "type": "GetMakerPositions",
   "data": {
     "request_id": "a1b2c3d4-0000-4000-8000-000000000011",
-    "market_pda": {
-      "type": "all"
-    },
-    "underlying_mint": {
-      "type": "all"
-    },
-    "status": [],
-    "min_expiry_ts": {
-      "type": "unbounded"
-    },
+    "market_pda": { "type": "all" },
+    "underlying_mint": { "type": "all" },
+    "status": { "type": "all" },
+    "min_expiry_ts": null,
     "limit": 200,
-    "cursor": {
-      "type": "start"
-    }
+    "cursor": { "type": "start" }
   }
 }
 ```
 
-`status: []` matches every status. The response lists the newest rows first:
+`status: { "type": "all" }` matches every status; `{ "type": "only", "value": [...] }` lists them. The response lists the newest rows first:
 
 ```json
 {
@@ -650,11 +688,7 @@ Use [common paging](../reference/ws-common.md#paging) for maker positions. Start
     "request_id": "a1b2c3d4-0000-4000-8000-000000000011",
     "positions": [
       {
-        "revision": {
-          "slot": 250000000,
-          "transaction_index": 12,
-          "instruction_index": 1
-        },
+        "revision": { "slot": 250000000, "transaction_index": 12, "instruction_index": 1 },
         "pda": "75NqraLLofiLUpNQg2wUPG6CJpxcaGEZUwuNrnAgvcTP",
         "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
         "underlying_mint": "So11111111111111111111111111111111111111112",
@@ -663,18 +697,20 @@ Use [common paging](../reference/ws-common.md#paging) for maker positions. Start
         "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
         "quote_symbol": "USDC",
         "quote_decimals": 6,
-        "terms": {
-          "type": "covered_call",
-          "strike": "160000000000"
+        "side": {
+          "terms": {
+            "settlement": "physical",
+            "legs": [{"kind": "call", "strike": "160000000000", "ratio": 1}]
+          },
+          "premium": "5000000000",
+          "premium_atoms": "5000000",
+          "collateral": { "type": "quote", "atoms": "0" }
         },
-        "side": "sell",
-        "state": "open",
+        "state": { "type": "open" },
         "quantity": "1000000000",
-        "price": "5000000000",
-        "total_premium": "4975000",
         "created_at": 1710000042,
         "expiry_ts": 1710600000,
-        "underlying_price": { "type": "available", "price": "151000000000", "published_at": 1710000040 }
+        "underlying_price": { "price": "151000000000", "published_at": 1710000040 }
       }
     ],
     "unrenderable": [],
@@ -690,20 +726,12 @@ When `next_cursor` is non-null, wrap that opaque string in an `after` cursor. Th
   "type": "GetMakerPositions",
   "data": {
     "request_id": "a1b2c3d4-0000-4000-8000-000000000012",
-    "market_pda": {
-      "type": "all"
-    },
-    "underlying_mint": {
-      "type": "all"
-    },
-    "status": [],
-    "min_expiry_ts": {
-      "type": "unbounded"
-    },
+    "market_pda": { "type": "all" },
+    "underlying_mint": { "type": "all" },
+    "status": { "type": "all" },
+    "min_expiry_ts": null,
     "limit": 200,
-    "cursor": {
-      "type": "start"
-    }
+    "cursor": { "type": "start" }
   }
 }
 ```
@@ -793,13 +821,18 @@ Response:
         "quote_symbol": "USDC",
         "quote_decimals": 6,
         "terms": {
-          "type": "covered_call",
-          "strike": "160000000000"
+          "settlement": "physical",
+          "legs": [
+            {
+              "kind": "call",
+              "strike": "160000000000",
+              "ratio": -1
+            }
+          ]
         },
-        "side": "sell",
         "taker_owner": "5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84",
         "quantity": "1000000000",
-        "price": "5000000000",
+        "price": "-5000000000",
         "transaction_signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S",
         "position": {
           "type": "confirmed",
@@ -883,9 +916,17 @@ Normal SDK list calls collect all pages through one helper. Live quotes and cata
   "data": {
     "replaced_order_id": "9d1c2a6a0c2f5e7d9b4d8d8f2a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
     "rfq_id": "8f3e7e6a-4f5c-4b7c-9f1d-1f2a3b4c5d6e",
-    "terms": { "type": "covered_call", "strike": "160000000000" },
-    "side": "sell",
-    "price": "5500000000",
+    "terms": {
+      "settlement": "physical",
+      "legs": [
+        {
+          "kind": "call",
+          "strike": "160000000000",
+          "ratio": -1
+        }
+      ]
+    },
+    "price": "-5500000000",
     "valid_until": 1710000120,
     "nonce": "43",
     "order_id": "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3",
@@ -913,12 +954,7 @@ On success the old order ends first, then the new order gets `live`, both at the
   "data": {
     "rfq_id": "8f3e7e6a-4f5c-4b7c-9f1d-1f2a3b4c5d6e",
     "order_id": "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3",
-    "state": {
-      "type": "live",
-      "rfq_version": 4,
-      "is_best": true,
-      "best_price": { "type": "quoted", "price": "5500000000" }
-    }
+    "state": { "type": "live", "rfq_version": 4, "is_best": true, "best_price": "5500000000" }
   }
 }
 ```
@@ -949,9 +985,17 @@ An `order_id` the server already knows is rejected for this submission; if you a
     "quotes": [
       {
         "rfq_id": "8f3e7e6a-4f5c-4b7c-9f1d-1f2a3b4c5d6e",
-        "terms": { "type": "covered_call", "strike": "150000000000" },
-        "side": "sell",
-        "price": "4500000000",
+        "terms": {
+          "settlement": "physical",
+          "legs": [
+            {
+              "kind": "call",
+              "strike": "150000000000",
+              "ratio": -1
+            }
+          ]
+        },
+        "price": "-4500000000",
         "valid_until": 1710000120,
         "nonce": "44",
         "order_id": "aaaa2a6a0c2f5e7d9b4d8d8f2a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
@@ -959,9 +1003,17 @@ An `order_id` the server already knows is rejected for this submission; if you a
       },
       {
         "rfq_id": "8f3e7e6a-4f5c-4b7c-9f1d-1f2a3b4c5d6e",
-        "terms": { "type": "covered_call", "strike": "160000000000" },
-        "side": "sell",
-        "price": "5000000000",
+        "terms": {
+          "settlement": "physical",
+          "legs": [
+            {
+              "kind": "call",
+              "strike": "160000000000",
+              "ratio": -1
+            }
+          ]
+        },
+        "price": "-5000000000",
         "valid_until": 1710000120,
         "nonce": "45",
         "order_id": "bbbb2a6a0c2f5e7d9b4d8d8f2a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
@@ -1010,13 +1062,13 @@ The server reserves capacity for every live quote, so a quote beyond your balanc
     "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
     "quantity": "1000000000",
     "cap_detail": {
-      "maker_insufficient_balance": { "available": "1000000", "required": "0" }
+      "maker_balance_empty": { "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" }
     }
   }
 }
 ```
 
-The caps filter runs before broadcast and knows no premium, so `required` is `0`.
+The caps filter runs before broadcast and knows no premium; an empty balance in the RFQ's quote mint is `maker_balance_empty { mint }`.
 
 ### CheckQuote
 
@@ -1026,10 +1078,23 @@ The caps filter runs before broadcast and knows no premium, so `required` is `0`
   "data": {
     "request_id": "a1b2c3d4-0000-4000-8000-000000000051",
     "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
-    "terms": { "type": "call_spread", "lower_strike": "100000000000", "upper_strike": "120000000000" },
-    "side": "sell",
+    "terms": {
+      "settlement": "cash",
+      "legs": [
+        {
+          "kind": "call",
+          "strike": "100000000000",
+          "ratio": -1
+        },
+        {
+          "kind": "call",
+          "strike": "120000000000",
+          "ratio": 1
+        }
+      ]
+    },
     "quantity": "1000000000",
-    "price": "5000000000"
+    "price": "-5000000000"
   }
 }
 ```
@@ -1072,10 +1137,7 @@ Sent after the server applied the cancel. Every order it removed ends with its o
       "type": "live",
       "rfq_version": 3,
       "is_best": false,
-      "best_price": {
-        "type": "quoted",
-        "price": "5500000000"
-      }
+      "best_price": "5500000000"
     }
   }
 }
@@ -1225,9 +1287,7 @@ The selected order itself ends with:
     "state": {
       "type": "closed",
       "reason": "expired",
-      "winner": {
-        "type": "none"
-      },
+      "winner": null,
       "at": 1710000050
     }
   }
@@ -1263,13 +1323,9 @@ Each of your orders still in the book ends with:
       "type": "closed",
       "reason": "filled",
       "winner": {
-        "type": "winner",
         "maker_owner": "A87ysNWAmmqQHafLSQGbYSLhtcV3BjXctR88EWuSobGP",
         "price": "5500000000",
-        "transaction": {
-          "type": "sent",
-          "signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S"
-        }
+        "transaction_signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S"
       },
       "at": 1710000042
     }

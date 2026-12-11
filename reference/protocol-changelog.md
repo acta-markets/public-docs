@@ -1,5 +1,162 @@
 # Protocol changelog
 
+## 2026-12-10: plain caps and nullable fields
+
+Breaking on the wire; the protocol string stays `1.0.0`. A value that may be absent is now a
+nullable field; tagged unions stay only where the variants carry different data.
+
+| Was | Now |
+|---|---|
+| WS token, market and quote caps `current_*`, `limit: unlimited \| limited { max, utilization }` | `used`, `max`, `utilization`; `max` `"0"` is unlimited |
+| maker position and notional caps `current`, `limit` | `used`, `max` (`0` is unlimited) |
+| quote liability caps `current_liability`, `policy: unlimited \| limited { max_liability, headroom }` | `used`, `max` |
+| `EarnSummary` `cap: unavailable \| unlimited \| limited`, `apr: unavailable \| available` | `cap: { used, max, utilization } \| null`, `apr: { min, max } \| null` |
+| `best_price`, indicative strike `price`: `none \| quoted { price }` | price string or `null` |
+| `Welcome.rate_limits`: `unlimited \| bucket`, `liquidity_provider: not_applicable \| shared` | `{ per_second, burst }` (`0` is unlimited); `liquidity_provider` `null` on `/taker` |
+| `GlobalStats.usd`, token `display`, position `underlying_price`: `unavailable \| available`, `unset \| described` | object or `null` |
+| `min_expiry_ts` / `max_expiry_ts`: `unbounded \| bounded { value }` | Unix seconds or `null` |
+| `SwapStatus` `amounts: projected \| not_projected`, `transaction: sent \| not_sent` | `amounts: { amount_in, amount_out } \| null`, `transaction_signature \| null` |
+| `RfqUpdate` `closed.winner: none \| winner { ..., transaction }` | `{ maker_owner, price, transaction_signature \| null } \| null` |
+| `MyActiveRfqs` `lock: unlocked \| locked { order_id }` | `locked_order_id \| null` |
+| `MarketInfo.settlement: pending \| fixed { price }` (WS and HTTP `/markets`) | `settlement_price \| null` |
+| HTTP `/venue` `max_quotes_per_rfq`, `max_active_rfqs_per_taker`: `CountLimit` | numbers, `0` is unlimited |
+| HTTP vault `capacity`, `deposit_window`, `balances`, `staging`, `tvl_usd`, `metadata`, `listing` unions | `cap_limit` (`"0"` is no cap), `deposit_window_set_at`, `active_expiry_ts`, `last_hwm_reset_at`; objects or `null`; `metadata.featured: { rank, estimate \| null } \| null` |
+| HTTP vault stats, positions, exposure, cycles: `available \| unavailable`, `known \| unknown`, `at \| no_checkpoint` | value or `null`; `generation.started_at` |
+| HTTP vault `transaction: known \| unknown` | `transaction_signature` (`null` when unknown; always present on swaps) |
+| HTTP depositor `deposit_request`, `withdraw_request`, `totals`: `none \| ...` | object or `null` |
+| HTTP depositor history `boundary_price`, `second_amount` on every event | fields per `action`; processed events carry `share_price` |
+
+## 2026-12-10: unions instead of sentinels, vault rights in the vault
+
+Breaking on the wire; the protocol string stays `1.0.0`.
+
+| Was | Now |
+|---|---|
+| `shapes.cash_min_legs`, `cash_max_legs`, `max_ratio`, all `0` for none | `shapes.cash`: `{ "type": "none" }` or `{ "type": "legs", "min_legs", "max_legs", "max_ratio" }` |
+| `Subscribe`, `GetMarketsForMaker` mint lists, `[]` for every mint | `{ "type": "all" }` or `{ "type": "only", "mints" }`; `SubscriptionUpdated` and `Subscriptions` answer the same; `RemoveMints` from `all` is refused with `mint_not_in_scope` |
+| `GetPositions.status`, `GetMakerPositions.status`, `[]` for every status | `{ "type": "all" }` or `{ "type": "only", "value" }` |
+| caps `max_oi` / `max_notional` and `utilization`; maker `limit` `0` for unlimited | `limit`: `{ "type": "unlimited" }` or `{ "type": "limited", "max", ... }` |
+| `EarnSummary` `cap_filled_pct`, `cap_total`, `cap_used` | `cap`: `unavailable`, `unlimited { used }` or `limited { used, max, utilization }` |
+| `RfqSkipped` `maker_insufficient_balance { required: 0 }` | `maker_balance_empty { mint }` |
+| `MyReferralInfo.next_slot_frees_in_seconds` | `next_slot`: `available`, `frees_in { seconds }` or `none` |
+| `MarketInfo.pda` | `market_pda` (WS and HTTP `/markets`) |
+| maker-plane trades (`MyTrades`, `TradeExecuted`): the viewer's legs and `premium` | the taker's legs and `price`, 1e9 per package unit, positive when the taker paid |
+| `OrderUpdate` / `OrderStatus` `failed.reason`: a string | `{ "type", "message" }`; `OrderStatus` gains `failed`; `failed` is final |
+| `SwapStatus` `failed.reason`: a string | `{ "type", "message" }`, `type` one of `invalid_handoff`, `market_unavailable`, `submission_failed`, `rejected_on_chain` |
+| accumulator quote `QuoteUpdate` `filled` | `distributed { positions, filled, closed }` |
+| `terminal_pending.outcome` | adds `not_exercised` |
+| client frames with unknown fields | refused |
+| HTTP vault `policy` | gone: no on-chain position limit, swap drift bound or main-liquidity floor |
+
+On chain: `VaultPolicy` and `VaultDelegate` are retired. The delegate's bits are
+`Vault.delegate_permissions`, set with `SetVaultDelegate` (47) and never expiring; `MigrateAccounts`
+(62, cold) moves legacy accounts. A swap's `minimum_out` `0` sets no bound; a `stage` that receives
+nothing is refused; only recovery swaps carry a price section.
+
+## 2026-12-10: structures wire
+
+Breaking on the wire; the protocol string stays `1.0.0`. Released with `acta-maker-sdk` 0.15.0 and
+`@acta-markets/ts-sdk` 0.12.0.
+
+| Was | Now |
+|---|---|
+| `shapes { physical_single, collar, cash_max_legs }` | `shapes { physical_single, collar, cash_min_legs, cash_max_legs, max_ratio }`: no cash is all three `0`, otherwise `1 <= cash_min_legs <= cash_max_legs <= 4` and `1 <= max_ratio <= 4`; a maker gets a cash RFQ only if its leg count and every `\|ratio\|` fit |
+| position rows: flat `terms`, `premium`, `premium_atoms`, `collateral`, `state: "open"`, `settlement` | `side { terms, premium, premium_atoms, collateral }` and `state { type, ... }`; unknown fields are refused at every level |
+| collar `settlement { settlement_price, received }` | adds `zone`: `put`, `between` or `call` |
+| `terminal_pending.outcome`: `settled { is_otm }` or `liquidated` | by kind: `physical { is_otm }`, `cash`, `collar` or `liquidated` |
+| `state: liquidated` with no fields | `liquidated { settlement_price, received }`: the writer as if exercised, the holder nothing |
+| HTTP vault position `close`: `settled { closed_at, is_otm, received }`, `liquidated { closed_at }` | `settled { closed_at, settlement }`, `liquidated { closed_at, settlement_price, received }` |
+| `order_options`: a list of `terms` | `{ "type": "ladder", "strikes" }` for a single physical option, requested strike first, or `{ "type": "exact" }` |
+| `market_descriptor.chain_id` | gone; the order preimage signs the constant `0` |
+| `RfqBroadcast.sent_at_ms` | `sent_at`, Unix seconds |
+| `spread_trades_24h` (WS `GlobalStats`, HTTP `/stats`) | `structure_trades_24h` |
+
+Rust SDK: `RfqBinding::from_broadcast(rfq, decimals)` or `client.bind_rfq(rfq)`, then
+`binding.quote(window, price, valid_until, nonce).sign(maker_owner, signer)` with a `QuoteWindow`
+from the venue or `Welcome`; `SignedPrice::from_f64(x, Rounding)`, `PriceBounds::clamp`;
+`ShapeSet::new` and getters; `PositionSummaryInfo` amounts are `Balance` and `SignedAtoms`. TS SDK:
+`orderPackages(order_options, terms)`, `shapesAdmit`, `SHAPES_ALL`, `SHAPES_PHYSICAL`.
+
+## 2026-12-10: SDK clients and cancels
+
+`acta-maker-sdk` 0.15.0 and `@acta-markets/ts-sdk` 0.12.0.
+
+- `CancelQuote` and `CancelAllQuotes` on a locked RFQ end your quotes that were not selected (each
+  `cancelled`, none returns after a rollback) and refuse only your own selected quote with
+  `QuoteLocked`, whose action is now `reconcile` for both reasons. A lock on another maker's quote
+  is no error.
+- Decimals come from the client: Rust `bind_rfq(rfq)` on the managed handle, `MakerQuoteClient`
+  and `VaultOperatorClient`, TS `ActaWsClient.signQuoteFromRfq`, both from a per-session
+  `GetTokens` cache. `RfqBinding::from_broadcast(rfq, decimals)` / `decimals` only override it.
+- Rust: `QuoteOutcome::is_terminal` is `is_final` and `needs_reconcile`; `ManagedWsError::NotSent`
+  and `SendAwaitError::NotSent` mean nothing was sent (`is_definitely_unsent()`), `Disconnected`
+  that it may have been. Vault operators run deposit windows, equity, withdrawals and finalization
+  with `VaultOperatorConfig::with_capital_cycle(CapitalCycle::new(chain, policy))`.
+- TS: `cancelQuote` and the new `cancelAllQuotes` return promises settled by the `Reply`; cancels
+  skip the rate pacer. A frame dropped unwritten rejects its request with `not_sent` or is emitted
+  as `notSent`.
+
+## 2026-12-10: vaults buy the accumulator
+
+A vault may quote an accumulator RFQ as holder (`SIGN_HOLDER_QUOTES`). On chain,
+`OpenPositionsForOrders` takes `buyer_kind` `1` with the vault as `buyer`, now writable, and the
+vault's policy, delegate, share mint, manager stake ATA and the market's two mints after the shared
+accounts. `distributed` (`OrderStatus.state`, trade `position`) gains a required `closed`: true
+once the quote's bid is gone and `filled` is final.
+
+## 2026-12-10: wallet results in the position summary
+
+Additive, required fields on every `PositionSummary` group: `realized_pnl` (signed atoms),
+`settled_positions`, `wins`, `losses`, `break_even`, `premium_paid_all_time`, and the APR base
+`open_sold_positions`, `open_sold_collateral`, `open_sold_annualized_premium`. They cover the
+wallet's whole history. See [GetPositionSummary](taker-api.md#getpositionsummary).
+
+## 2026-12-10: packages in legs
+
+Breaking on the wire; the protocol string stays `1.0.0`. Released with `acta-maker-sdk` 0.15.0 and
+`@acta-markets/ts-sdk` 0.12.0.
+
+| Was | Now |
+|---|---|
+| `terms { type: covered_call \| cash_secured_put \| call_spread \| put_spread \| cash_put, strike, lower_strike, upper_strike }` | `terms { settlement: cash \| physical, legs: [{ kind, strike, ratio }] }`, one to four legs from the taker's side in RFQs and quotes |
+| `side` on RFQs, quotes, `CheckQuote`, `QuoteUpdate` and position rows | gone: selling a package is its legs negated |
+| unsigned `price`, compared by side | signed `price` per package unit: positive, the taker pays; lower is better |
+| `Subscribe.products`, market `products` | `shapes { physical_single, collar, cash_max_legs }` |
+| `taker_buy_rfqs` channel | gone: one `rfqs` channel, filtered by `shapes` |
+| position and trade `side`, `price` | the viewer's `terms`, `premium` signed from the viewer, and the viewer's `collateral` |
+| `PositionOpened` `side`, `price` | the taker's `terms` and signed `premium_atoms` |
+| position `total_premium` (unsigned, after the fee) | `premium_atoms`: quote atoms the viewer paid, fee included (positive), or received (negative) |
+| position `collateral` (atoms) | `collateral { type: underlying \| quote, atoms }` |
+| settlement `holder`/`writer`, `holder_payoff`/`writer_return`, `holder_underlying`/`holder_quote`/`writer_quote` | `received { underlying, quote }`: what the viewer received, on every settlement type including `not_exercised` |
+| 182- and 190-byte order preimages | 182 bytes for a single option, 224 bytes with the holder's legs and the payer for a cash package or collar |
+| `OpenSpread*` instructions | `OpenStructure*`, same opcodes |
+| vault position `position_type`, `strike`, `product { physical \| spread \| structure }`, `close: open \| closed { closed_at, is_otm }` | the vault's `terms` and `collateral { type: underlying \| quote, atoms }`; `close` is `open`, `liquidated { closed_at }` or `settled { closed_at, is_otm, received { underlying, quote } }` |
+| error code `product_not_allowed` | `package_not_allowed` |
+| quote liability caps: both sides' quote locks | the maker's own quote lock: its side of a cash package, the put notional of a collar it holds, zero for a collar it writes |
+| vault `capabilities` bits 0–2; structures need `CAN_SELL_OPTIONS` / `CAN_BUY_OPTIONS` by risk | new bit `8` `CAN_TRADE_STRUCTURES`, required for any structure or collar on either side, on top of the risk bits; `vault_missing_capability` without it |
+| a call market and a put market per pair and expiry; market `is_put`; `MarketDescriptor.collateral_mint` / `settlement_mint`; `is_put` filters on `GetExpiries`, `GetMarketsForMaker` and HTTP `/markets` | one market per pair and expiry opening the position types the venue enables (`shapes`); those fields and filters are gone, collateral and settlement follow from `terms`; an RFQ for a type the market does not open now fails with `package_not_allowed`; the earlier call and put markets open nothing and run out their positions |
+
+- Accumulator auctions: `RfqBroadcast` and `ActiveRfqs` carry a required `deal`, `regular` or
+  `accumulator { window_end, allocations: [{ order, quantity }] }`; an accumulator quote is one
+  quote for the whole quantity, handed out to standing orders. `OrderStatus.state` and trade
+  `position` gain `distributed { positions: [{ order, position_pda, quantity }], filled, closed }`.
+- Vaults liquidate: `VaultLiquidatePosition` (87), under the delegate's `REBALANCE`, pays the
+  writer of another party's unfunded ITM option from the vault's capital and takes its
+  collateral.
+- New packages: collars (physical, settled with `SettleCollar`, `settlement: collar`) and cash
+  packages of up to four legs. Cash packages and collars pay the volume fee only.
+- A single physical option is still a strike ladder in `order_options`; every other package is quoted
+  exactly as requested.
+- Off-tick leg strikes are `invalid_strikes`; a price the program would not open is
+  `package_premium_invalid`, invalid package strikes `package_invalid_strikes` (was
+  `spread_invalid_strikes`). `invalid_products` and `spread_tick_violation`, never sent, are gone.
+- `net_price`, indicatives and earn APR come from the program's fee function in quote atoms for one
+  whole underlying unit, so they round as a fill does.
+- Indicative prices price single physical options only. `IndicativePricesRequest`,
+  `IndicativePricesResponse`, `GetIndicativePrices`, `IndicativePrices`, the token-market
+  `indicatives` and `EarnSummary` assets carry `kind` (`call` or `put`) instead of `position_type`;
+  `call` sorts before `put` in their pages.
+
 ## 2026-11-25
 
 Program instructions 82-85, `acta-maker-sdk` 0.13.1 and `@acta-markets/ts-sdk` 0.9.0, live on devnet.

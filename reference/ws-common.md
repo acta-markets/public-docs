@@ -21,13 +21,15 @@ Unit variants have no `data` field, for example:
 One rule covers the WebSocket protocol and the [HTTP API](http-api.md):
 
 - **Token amounts are JSON decimal strings.** Every amount in token atoms or 1e9-scaled
-  integers: prices, premiums, strikes (`lower_strike`, `upper_strike`), quantities,
+  integers: prices, premiums, leg strikes, quantities,
   collateral, balances, payoffs and returns, fees in atoms, shares, share prices, equity and
   TVL values (`value_1e9`), deposit and withdrawal amounts, notionals, intrinsic values, caps
   and size rules. The quote `nonce` is a full-range `u64` and is a decimal string too. A
-  decimal string is canonical: ASCII digits, no sign, no leading zero (`"0"`, `"150000000000"`).
+  decimal string is canonical: ASCII digits, no leading zero (`"0"`, `"150000000000"`). Only
+  signed fields carry a `-`: quote and trade prices, position premiums and intrinsic values
+  (`"-5000000000"`); `"-0"` is not canonical.
 - **Everything else is a JSON number**: Unix timestamps (`*_ts`, `*_at`, `*_at_ms`,
-  `valid_until`, `expires_at`), slots, counts, versions and generations, decimals, basis
+  `valid_until`, `expires_at`), slots, counts, versions and generations, leg `ratio`, decimals, basis
   points, durations in seconds, rate limits, page limits, and ratios such as `utilization` or
   `apr`. Every integer number is below 2^53, so `JSON.parse` reads it exactly.
 
@@ -39,9 +41,9 @@ same encoding in every message and on both transports.
 | Pubkeys | base58 |
 | Signatures | base58 (64 bytes) |
 | `order_id` | 64-char hex (optional `0x` prefix) |
-| `price` | decimal string, gross premium per 1 underlying unit, 1e9 scale |
-| `total_premium` | decimal string, net premium amount in quote token atomic units |
-| `strike`, `lower_strike`, `upper_strike` | decimal string, quote per 1 underlying unit, 1e9 scale |
+| `price` | signed decimal string, per package unit, 1e9 scale, from the taker's side: positive, the taker pays |
+| `premium_atoms` | signed decimal string, quote atoms the viewer paid at open, protocol fee included (positive), or received (negative) |
+| `terms` | `{ settlement: "cash" \| "physical", legs: [{ kind: "call" \| "put", strike, ratio }] }`; `strike` a decimal string, quote per 1 underlying unit, 1e9 scale; `ratio` a number, `±1` to `±4` |
 | `quantity` | decimal string, underlying atomic units |
 | `size_rule` | `min_size`, `max_size`, `step`: decimal strings in underlying atomic units; always tied to underlying_mint |
 | `strike_tick` | decimal string, strike ladder spacing for an underlying, 1e9 scale |
@@ -57,7 +59,7 @@ Address fields are named by what they hold:
 
 | Value | Field | Notes |
 |-------|-------|-------|
-| Market PDA | `market_pda` | Every message and query filter that references a market by address |
+| Market PDA | `market_pda` | `MarketInfo` and every message and query filter that references a market by address |
 | Market descriptor (object) | `market_descriptor` | `RfqBroadcast`, `IndicativePricesRequest`, `MarketDescriptorInfo`; the address is `market_descriptor.market_pda` |
 | Maker owner wallet | `maker_owner` | Quote messages (`QuoteReceived`, `QuotesUpdate`, `AcceptQuote`, `RfqUpdate` `closed.winner`) and `MakerRegistered` |
 | Maker PDA | `maker_pda` | Trades and chain events: `TradeInfo`, `PositionOpened`, `MakerRegistered`, `MmSummary`, `AuthSuccess.role` |
@@ -65,7 +67,7 @@ Address fields are named by what they hold:
 | Counterparty wallet | `counterparty_owner` | HTTP vault positions |
 | Position PDA | `position_pda` | `QuoteUpdate` `filled`, `OrderUpdate` `confirmed`, `PositionSettled`, `PositionLiquidated` |
 | Mint | `underlying_mint`, `quote_mint` | `MarketInfo`, positions, caps, filters |
-| Own address of a record | `pda` | `MarketInfo`, `PositionInfo` |
+| Own address of a position | `pda` | `PositionInfo` |
 
 Derive a maker PDA from its owner with the program's maker seed rather than comparing the two.
 
@@ -82,7 +84,7 @@ Names follow one rule set:
 | `_seconds` | A duration in seconds |
 | `_atoms` | An amount in a mint's base units |
 
-A record's own address is `pda` (`MarketInfo.pda`, `PositionInfo.pda`). Two time fields keep their established names: `valid_until` (Unix seconds, as in the order preimage) and HTTP `as_of` (Unix seconds).
+A position's own address is `PositionInfo.pda`. Two time fields keep their established names: `valid_until` (Unix seconds, as in the order preimage) and HTTP `as_of` (Unix seconds).
 
 
 ## Reference data
@@ -129,6 +131,14 @@ type TokenInfo = {
     | { type: "not_quote_token" }
     | { type: "unavailable" }      // a quote token whose fee config is not projected yet; not zero
     | { type: "quote"; premium_bps: number; volume_bps: number };
+  display:                         // how the token is shown, set by Acta; null: show the symbol
+    | {
+        name: string;
+        logo_url: string;          // https image URL
+        asset_class: "crypto" | "stable" | "stock" | "commodity";
+        rank: number;              // lower is listed first
+      }
+    | null;
 };
 ```
 
@@ -143,24 +153,30 @@ Used by `Snapshot.markets`, `Markets` and HTTP `/api/v1/markets`. Markets name t
 
 ```typescript
 type MarketInfo = {
-  pda: string;
+  market_pda: string;
   underlying_mint: string;
   quote_mint: string;
   expiry_ts: number;
-  is_put: boolean;
-  products: Product[];               // non-empty; see below
+  shapes: ShapeSet;
   status: "active" | "closed" | "finalized";
-  settlement: { type: "pending" } | { type: "fixed"; price: string }; // price: decimal string, 1e9 scale
+  settlement_price: string | null; // decimal string, 1e9 scale; null until the market settles
 };
 
-type Product =
-  | "covered_call" | "cash_secured_put" | "call_spread" | "put_spread" | "cash_put";
+type ShapeSet = {
+  physical_single: boolean; // one physical option, written or bought
+  collar: boolean;          // a physical collar
+  cash:
+    | { type: "none" }
+    | { type: "legs"; min_legs: number; max_legs: number; max_ratio: number };
+};
 ```
 
-`products` lists the products enabled for the pair that fit the market's side. A put market
-(`is_put: true`) lists a subset of `cash_secured_put`, `put_spread` and `cash_put`. A call market
-lists a subset of `covered_call` and `call_spread`. A market with no product on its side is not
-listed.
+`cash.legs` needs `1 <= min_legs <= max_legs <= 4` and `1 <= max_ratio <= 4`; any other set is
+refused when the frame is parsed. A cash package fits when its leg count is in `min_legs..=max_legs`
+and every leg's `|ratio|` is at most `max_ratio`.
+
+`shapes` lists what the pair allows on the market. Every package, collars included, trades in the
+one market of its pair and expiry. A market that allows nothing is not listed.
 
 WS responses (`Snapshot`, `Markets`) contain only `active` markets.
 
@@ -184,8 +200,8 @@ re-read the HTTP routes.
 
 ### VaultCatalogChanged
 
-Sent on the `vaults` channel to maker and taker sessions after a vault is created, re-delegated
-(`RotateVaultDelegate`) or closed. Disabling a delegate (`DisableVaultDelegate`) does not send it.
+Sent on the `vaults` channel to maker and taker sessions after a vault is created, gets a new delegate
+key (`SetVaultDelegate` with another key) or is closed. Changing only the delegate's rights does not send it.
 It carries only the vault address; re-list vaults (`GET /api/v1/vaults`) to pick up the change.
 `/vault` operator sessions do not receive it.
 
@@ -226,13 +242,13 @@ follows the same drop-and-disconnect rule as `VaultCatalogChanged`.
 
 ## Quantity and collateral by product
 
-`quantity` on the wire is always in underlying atomic units, regardless of position type.
-The products differ in what the collateral is:
+`quantity` on the wire is always in underlying atomic units, for every package.
+Packages differ in what the collateral is:
 
-**Covered call** — user deposits underlying (e.g. SOL).
+**Written call, or the underlying side of a collar** — user deposits underlying (e.g. SOL).
 `quantity` maps directly to the deposit: `quantity = userInput * 10^underlying_decimals`.
 
-**Cash-secured put** — user deposits quote (e.g. USDC).
+**Written put, or the quote side of a collar** — user deposits quote (e.g. USDC), at the put strike `K1` for a collar.
 The collateral is `floor(strike * quantity * 10^quote_decimals / (1e9 * 10^underlying_decimals))`, in quote atoms.
 To turn a budget in quote atoms into a quantity, round down, then snap to the [size rule](taker-api.md#marketdescriptors-payload):
 
@@ -251,12 +267,12 @@ quoteAmount = quantity * strike / 1e9 / 10^underlying_decimals
 
 `underlying_decimals` comes from `MarketDescriptorInfo`.
 
-**Call spread, put spread, cash put** — collateral is quote. Spreads and cash puts settle in cash
-in the quote mint. The width is `upper_strike - lower_strike` for a spread and `strike` for a cash
-put (a put spread with legs `(0, strike)`). The collateral in quote atoms is
-`ceil(width * quantity * 10^quote_decimals / (1e9 * 10^underlying_decimals))`. The gross price
-`G` per underlying unit satisfies `0 < G < width`. To size from a quote budget, use the formulas
-above with `width` in place of `strike`.
+**Cash package** — collateral is quote, and both sides lock. Each side locks its own worst case
+per unit, `L`: the most its legs can lose at any settlement price (`10` for a short 130/140 put
+spread, `0` for the long side). The lock in quote atoms is
+`ceil(L * quantity * 10^quote_decimals / (1e9 * 10^underlying_decimals))`. To size from a quote
+budget, use the formulas above with `L` in place of `strike`. A bought single option locks nothing
+at open.
 
 ### Size rule display for CSP
 
@@ -424,7 +440,7 @@ connections from your IP), `503 too_many_connections`, `503 server_overloaded`,
 
 Limits are server configuration; the values below are the defaults. `Welcome.rate_limits` carries
 the values in force on that connection, so a client can pace itself instead of hardcoding them. A
-limit is a token bucket: `per_second` tokens refill each second up to `burst`, or `unlimited`. The
+limit is a token bucket: `per_second` tokens refill each second up to `burst`; `per_second` `0` is unlimited. The
 rows below apply until the connection authenticates as a maker or Vault operator; then the shared
 `liquidity_provider` bucket replaces all of them. Quote messages need that authentication, so they
 always spend from the shared bucket. A per-type limit rejects the message with `RateLimited` and
@@ -435,7 +451,7 @@ keeps the connection. The per-connection and per-wallet message limits close it.
 | `connection` | Message rate |
 | `wallet` | Wallet message rate; applies once the wallet authenticates |
 | `rfqs`, `queries` | RFQ and query messages |
-| `liquidity_provider` | Maker and Vault operator budget: `shared` on `/maker`, `/maker/data` and `/vault`, `not_applicable` on `/taker` |
+| `liquidity_provider` | Maker and Vault operator budget on `/maker`, `/maker/data` and `/vault`; `null` on `/taker` |
 
 | Limit | Scope | Default | On exceed |
 |---|---|---|---|
@@ -512,16 +528,18 @@ The protocol charges a fee per trade. Fees are set per quote mint in basis point
 on-chain config stores `protocol_fee_bps_premium` and `protocol_fee_bps_volume`; each quote token
 publishes its own as `protocol_fees` in `GET /api/v1/tokens` and WS `Tokens`.
 
-- `price` in the `Quote` message is the gross premium per 1 underlying unit (1e9 scale). The maker
-  signs it, and it goes into the order id preimage as `gross_price`.
-- On chain, gross premium is scaled to quote-token atomic units. The premium fee is
-  `protocol_fee_bps_premium` of the premium. The volume fee is `protocol_fee_bps_volume` of the
-  exposure: the strike notional for physical products, the width notional for spreads and cash puts.
-  The charged fee is `min(premium_fee, volume_fee)`.
-- `net_price` in `QuoteReceived` is a `Price` for display only. The authoritative
-  amount is the net premium after the fee and token-decimal scaling.
-- `total_premium` in position rows is the net premium in quote atoms after the protocol fee. It is
-  the authoritative money figure. `QuoteUpdate` `filled` carries no fee or net fields.
+- `price` in the `Quote` message is per package unit (1e9 scale), signed from the taker's side. The
+  maker signs it; its magnitude goes into the order id preimage as `gross_price`.
+- On chain, the gross premium is scaled to quote-token atomic units and moves from the payer to the
+  other side. A single physical option pays `min(premium_fee, volume_fee)`: `protocol_fee_bps_premium`
+  of the premium, `protocol_fee_bps_volume` of the strike notional. A cash package pays the volume
+  fee on both sides' locks, a collar on its call notional; the payer covers any fee the premium does
+  not.
+- `net_price` in `QuoteReceived` is signed like `price`, for display only. The authoritative
+  amount is `premium_atoms` on the position row.
+- `premium_atoms` in position rows is what the viewer paid at open in quote atoms, protocol fee
+  included (positive), or received (negative): the receiver nets the premium after the fee. It is
+  the authoritative money figure. `QuoteUpdate` `filled` carries no fee or premium amount.
 - The fee does not change what the maker signs. The contract applies it when the position opens.
 
 ## Auth messages
@@ -714,9 +732,9 @@ This is the closed set of `type` values. A variant without `data` has no `data` 
 | `Unauthorized` | `{ role, action }` | `stop` | Only `role` may do this |
 | `RfqNotFound` | none | `refresh` | The RFQ does not exist |
 | `RfqNotActive` | none | `refresh` | The RFQ is not accepting quotes |
-| `RfqAlreadyLocked` | none | `reconcile` | Another of your orders holds the RFQ; `MyActiveRfqs` shows it in `lock` |
+| `RfqAlreadyLocked` | none | `reconcile` | Another of your orders holds the RFQ; `MyActiveRfqs` shows it in `locked_order_id` |
 | `InvalidState` | `{ state }` | `stop` | The RFQ is in the wrong state for this command |
-| `QuoteLocked` | `{ reason }` | `rfq_locked`: `refresh`; `order_submitted`: `reconcile` | The quote cannot be changed |
+| `QuoteLocked` | `{ reason }` | `reconcile` | Your own quote won the RFQ and cannot be changed or cancelled (`rfq_locked` while the taker signs, `order_submitted` once the transaction is queued); it ends `filled` or `released`. Your other quotes on that RFQ are cancelled |
 | `QuoteNotFound` | none | `refresh` | The quote does not exist or is already gone |
 | `QuoteExpired` | none | `refresh` | The quote has expired |
 | `QuoteExpiryTooShort` | `{ min_seconds }` | `fix_request` | `valid_until` is less than `min_seconds` from now |
@@ -728,7 +746,7 @@ This is the closed set of `type` values. A variant without `data` has no `data` 
 | `OracleNotReady` | none | `retry` | The underlying oracle is not available yet; retry |
 | `OraclePriceStale` | `{ age_seconds }` | `retry` | The oracle price is `age_seconds` old |
 | `OraclePriceNotReady` | none | `retry` | The oracle has no usable price yet |
-| `InvalidPositionType` | none | `fix_request` | The product does not fit the market's side |
+| `InvalidPositionType` | none | `fix_request` | Not sent by this server: a package the market does not allow fails with `package_not_allowed` |
 | `InvalidMarket` | `{ pubkey }` | `fix_request` | `pubkey` is not a valid market |
 | `MarketMetadataIncomplete` | `{ details }` | `retry` | Active markets lack oracle PDAs or decimals |
 | `TokenMetadataIncomplete` | `{ details }` | `retry` | Active markets lack token decimals |
@@ -794,7 +812,6 @@ receives a code outside this set fails to decode the frame.
 | `server_busy` | Generic, AuthError | `retry` | A bounded internal queue (auth, RFQ creation) is full; retry |
 | `internal_error` | Generic | `retry` | Unexpected server failure; the message is sanitized |
 | `temporarily_unavailable` | Generic, AuthError | `retry` | A dependency (database, matching engine, registry) is not ready; retry with backoff |
-| `clock_error` | Generic, AuthError | `retry` | The server clock is before the Unix epoch |
 | `time_overflow` | Generic | `fix_request` | The requested deadline cannot be represented |
 | `trading_paused` | Generic | `stop` | Venue trading is paused; order-path messages are rejected |
 | `batch_quotes_too_large` | Generic | `fix_request` | `BatchQuotes` exceeds `max_batch_quotes` |
@@ -820,8 +837,8 @@ receives a code outside this set fails to decode the frame.
 | `vault_authorization_unavailable` | AuthError | `retry` | Vault authority could not be read; retry |
 | `vault_session_invalidated` | Generic | `reauthenticate` | The Vault grant changed or was revoked; followed by close `4007`, and the session's quotes are cancelled |
 | `invalid_vault_subscription` | Generic | `fix_request` | The subscription is not allowed for a Vault session |
-| `invalid_products` | Generic | `fix_request` | `Subscribe.products` is empty |
 | `subscription_scope_too_large` | Generic | `fix_request` | The two mint lists exceed 1024 entries after each is deduplicated; the existing scope stays unchanged. See [Subscribe](maker-api.md#subscribe) |
+| `mint_not_in_scope` | Generic | `fix_request` | `RemoveMints` named a mint while that scope is `all`; send `Subscribe` with an `only` scope to drop mints. See [Subscribe](maker-api.md#subscribe) |
 | `history_projection_incomplete` | Generic | `stop` | A history read lacks listener metadata; retrying does not help until reconciliation |
 | `invalid_limit` | Generic | `fix_request` | Page `limit` outside the accepted range for the query |
 | `invalid_cursor` | Generic | `fix_request` | Page cursor is malformed or does not match the requested cursor format |
@@ -832,22 +849,21 @@ receives a code outside this set fails to decode the frame.
 | `invalid_strike_notional` | Generic | `fix_request` | Strike × quantity is zero or not representable on chain |
 | `insufficient_collateral` | Generic | `fix_request` | Wallet taker cannot fund the RFQ collateral. `RfqRequest` is rejected before maker broadcast; `message` includes `required` and `available` in collateral atoms |
 | `invalid_quantity_size_rule` | Generic | `fix_request` | The quantity is outside the size rule |
-| `product_not_allowed` | Generic | `fix_request` | The pair policy is absent or does not allow the requested product |
+| `package_not_allowed` | Generic | `fix_request` | The pair's `shapes` are absent or do not allow the requested package |
 | `missing_size_rule_for_underlying_mint` | Generic | `stop` | No size rule is configured for the underlying |
 | `invalid_underlying_mint_key` | Generic | `stop` | The tick configuration key is not a valid mint |
 | `missing_tick_for_underlying_mint` | Generic | `stop` | No strike tick is configured for the underlying |
 | `ladder_strike_source_unavailable` | Generic | `retry` | The strike ladder source failed |
-| `invalid_strikes` | Generic | `fix_request` | The requested strike set is invalid |
-| `spread_invalid_strikes` | Generic | `fix_request` | Zero, reversed or otherwise invalid spread strikes |
-| `spread_tick_violation` | Generic | `fix_request` | A spread strike is off the underlying mint's strike tick |
-| `spread_premium_invalid` | Generic | `fix_request` | Price is at or above the width, the gross transfer is zero, or the cash arithmetic is unrepresentable |
+| `invalid_strikes` | Generic | `fix_request` | A leg strike is off the underlying's strike tick, or the strike set is invalid |
+| `package_invalid_strikes` | Generic | `fix_request` | The package strikes are invalid |
+| `package_premium_invalid` | Generic | `fix_request` | The program would not open the package at this signed price |
 | `duplicate_rfq_id` | Generic | `reconcile` | The RFQ id already exists, or the `request_id` was used for an RFQ with different parameters |
 | `rfq_closed` | Generic | `refresh` | The RFQ is closed |
 | `market_finalized` | Generic | `stop` | The market is finalized |
 | `market_disabled` | Generic | `stop` | The market is disabled |
 | `market_expired` | Generic | `stop` | The market expired |
 | `market_pre_expiry` | Generic | `stop` | The market is in its pre-expiry window |
-| `quote_identity_mismatch` | Generic | `fix_request` | The quote `terms` or `side` differ from the RFQ |
+| `quote_identity_mismatch` | Generic | `fix_request` | The quote's `terms` are not a package the RFQ offers |
 | `quote_refresh_required` | Generic | `refresh` | The quote must be refreshed; the maker got `QuoteUpdate` `refresh_requested` |
 | `duplicate_quote` | Generic | `reconcile` | Duplicate quote `order_id` |
 | `resource_limit` | Generic | `retry` | A per-identity resource limit was reached |
@@ -931,17 +947,24 @@ Use the same terms across all external docs:
   carries `position_pda`; the transaction signature came earlier on `submitted`.
 
 ### Position lifecycle (post-fill)
-Position rows carry a required `state`: `open`, `funded`, `liquidated` or
-`settled { settlement: physical | cash }`.
+Position rows carry `side { terms, premium, premium_atoms, collateral }` and a required `state`,
+an object tagged by `type`: `open`, `funded`, `liquidated { settlement_price, received }`,
+`settled { settlement: physical | not_exercised | cash | collar }` or
+`terminal_pending { slot, outcome: physical | cash | collar | liquidated }`.
 
-- `open`: position created, collateral locked, premium paid to taker.
-- `funded`: the holder deposited the settlement asset via `DepositFundsToPosition`. Physical products only. `WithdrawFundsFromPosition` before expiry returns the position to `open`.
-- `settled`: market finalized, assets distributed based on the ITM/OTM outcome. `settlement` is
-  `physical` for covered calls and cash-secured puts, `cash` for spreads and cash puts.
-- `liquidated`: an unfunded ITM position was closed by a liquidation transaction. Physical products only.
+- `open`: position created, collateral locked, premium paid.
+- `funded`: the holder deposited the settlement asset via `DepositFundsToPosition`: a single physical option, or a collar's holder topping up the call. `WithdrawFundsFromPosition` before expiry returns the position to `open`.
+- `settled`: market finalized, assets distributed. `settlement` is `physical` (or `not_exercised`)
+  for a single option, `cash` for a cash package, `collar` for a collar with the `zone` the fixing
+  fell in: `put`, `between` or `call`.
+- `liquidated`: an unfunded ITM single option was closed by a liquidation transaction. It carries
+  the fixing and what the side received: the writer as if exercised, the holder nothing.
+- `terminal_pending`: the chain has ended the position at `slot`, the server has not sealed that
+  slot yet. Display only; the sealed row replaces it.
 
-Spreads and cash puts settle in cash in the quote mint. Their lifecycle is `open` then `settled`.
-`PositionUpdated` with `update_type` `funded` or `liquidated` does not occur for them.
+Cash packages settle in cash in the quote mint. Their lifecycle is `open` then `settled`.
+`PositionUpdated` with `update_type` `funded` or `liquidated` does not occur for them, and
+`liquidated` never occurs for a collar.
 
 Trade lifecycle and payoff: [Protocol flow](protocol-flow.md).
 
@@ -952,7 +975,6 @@ Trade lifecycle and payoff: [Protocol flow](protocol-flow.md).
 | Channel | Producer(s) | Audience |
 |---|---|---|
 | `rfqs` | `RfqBroadcast`, `IndicativePricesRequest`, quote/order lifecycle | **Makers.** Takers do not subscribe — a taker's own RFQ/quote/order events (`RfqCreated`, `QuoteReceived`, `SponsoredTxToSign`, `OrderUpdate`, `RfqUpdate`) are delivered session-addressed regardless of subscription. |
-| `taker_buy_rfqs` | `RfqBroadcast` and `IndicativePricesRequest` with `side: "buy"` | **Makers** that write options for buying wallets from Maker PDA custody. |
 | `trades` | `TradeExecuted` | There is no public trade tape: `TradeExecuted` reaches only the trade's maker and taker, session-addressed, with or without this subscription. |
 | `stats` | `StatsUpdate` | Global venue stats. |
 | `chain_events` | `ChainEvent` (position opened / settled / liquidated, market finalized) | Anyone watching chain activity. A taker tracks its own positions through owner-direct `PositionUpdated`, not this channel. |
@@ -1083,7 +1105,7 @@ Out-of-range limits return `invalid_limit`; malformed cursors return
 `invalid_cursor`. WS messages missing required fields fail decoding. Limits are
 rejected, never clamped. Compound replies share one page budget across their
 collections. Scalars repeat on each page. Token-market strike lists can span
-pages; merge fragments by market PDA and position type.
+pages; merge fragments by market PDA, `kind` and `side`.
 
 Rust SDK `0.10.0` and TypeScript SDK `0.7.0` use one shared `fetch_all` or
 `fetchAllPages` helper. Their normal list methods collect every page. Use an

@@ -127,8 +127,8 @@ same program id.
   "min_rfq_timeout_seconds": 5,
   "max_rfq_timeout_seconds": 120,
   "signature_timeout_seconds": 30,
-  "max_quotes_per_rfq": { "type": "limited", "value": 50 },
-  "max_active_rfqs_per_taker": { "type": "limited", "value": 50 },
+  "max_quotes_per_rfq": 50,
+  "max_active_rfqs_per_taker": 50,
   "pre_expiry_cutoff_seconds": 10800,
   "max_page_size": 200,
   "max_batch_quotes": 50
@@ -143,13 +143,11 @@ same program id.
 | `quote_refresh_lead_seconds` | How long before that cutoff the server sends `QuoteUpdate` `refresh_requested` |
 | `min_rfq_timeout_seconds` / `max_rfq_timeout_seconds` | Accepted range for `RfqRequest.timeout_seconds` |
 | `signature_timeout_seconds` | Time a taker has to return a signed sponsored transaction |
-| `max_quotes_per_rfq` | `CountLimit`: quotes kept per RFQ |
-| `max_active_rfqs_per_taker` | `CountLimit`: concurrent open RFQs per taker |
+| `max_quotes_per_rfq` | Quotes kept per RFQ; `0` is unlimited |
+| `max_active_rfqs_per_taker` | Concurrent open RFQs per taker; `0` is unlimited |
 | `pre_expiry_cutoff_seconds` | Default no-trade window before market expiry; a market may override it |
 | `max_page_size` | Largest `limit` any paged request accepts, on WS and REST |
 | `max_batch_quotes` | Most quotes one `BatchQuotes` message may carry |
-
-`CountLimit` is a tagged union: `{ "type": "unlimited" }` or `{ "type": "limited", "value": N }`.
 
 The example shows one configuration; read the live endpoint for the values.
 
@@ -185,6 +183,12 @@ Every token of the active markets, once, sorted by mint. Markets reference token
         "type": "quote",
         "premium_bps": 1250,
         "volume_bps": 50
+      },
+      "display": {
+        "name": "USD Coin",
+        "logo_url": "https://acta.example/tokens/usdc.svg",
+        "asset_class": "crypto",
+        "rank": 100
       }
     },
     {
@@ -214,6 +218,12 @@ Every token of the active markets, once, sorted by mint. Markets reference token
       },
       "protocol_fees": {
         "type": "not_quote_token"
+      },
+      "display": {
+        "name": "Solana",
+        "logo_url": "https://acta.example/tokens/solana.png",
+        "asset_class": "crypto",
+        "rank": 10
       }
     }
   ],
@@ -244,13 +254,18 @@ price, and the server prices RFQs from it.
 `protocol_fees` is `{ "type": "quote", "premium_bps", "volume_bps" }` for a token that quotes
 markets, from its on-chain config; `{ "type": "not_quote_token" }` for an underlying, and
 `{ "type": "unavailable" }` for a quote token whose fee config is not projected yet (not a zero fee). Each quote token has its own
-fees. The program charges the smaller of `premium_bps` of the premium and `volume_bps` of the
-exposure: the strike notional for physical products and cash puts, the width notional for spreads.
+fees. A single physical option pays the smaller of `premium_bps` of the premium and `volume_bps` of
+its strike notional; a cash package pays `volume_bps` of both sides' locks, and a collar of its call
+notional.
 See the [fee model](ws-common.md#fee-model).
 
-`503` when token metadata is inconsistent (for example the same mint with two decimal values) or an
-underlying has no configured size rule (`code: "missing_size_rule_for_underlying_mint"`, as on WS).
-The body is the usual error object; retry later.
+`display` is how the token is shown, set by Acta: `{ "name", "logo_url", "asset_class", "rank" }`,
+or `null` until it is described (show the symbol). `asset_class` is `crypto`, `stable`, `stock` or `commodity`. Lower `rank` is listed first. Display changes rebuild the list, so the `ETag` changes.
+
+An underlying without a size rule or strike step is left out together with its markets.
+
+`503` when token metadata is inconsistent (for example the same mint with two decimal values). The
+body is the usual error object; retry later.
 
 ### GET `/api/v1/markets`
 
@@ -263,7 +278,6 @@ Query (all optional):
 | `underlying_mint` | mint (base58) | Underlying mint |
 | `quote_mint` | mint (base58) | Quote mint |
 | `expiry_ts` | u64 | Exact `expiry_ts`, Unix seconds |
-| `is_put` | bool | `true` for puts, `false` for calls |
 | `active` | bool | Default `true`: tradable markets only. `false`: every market the server holds in memory |
 
 `underlying_mint` and `quote_mint` are mints, not symbols. Markets are sorted by `expiry_ts`, then PDA.
@@ -272,52 +286,46 @@ Query (all optional):
 {
   "markets": [
     {
-      "pda": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+      "market_pda": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
       "underlying_mint": "So11111111111111111111111111111111111111112",
       "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "expiry_ts": 1767225600,
-      "is_put": true,
       "status": "finalized",
-      "settlement": {
-        "type": "fixed",
-        "price": "150000000000"
-      },
-      "products": [
-        "cash_secured_put",
-        "put_spread",
-        "cash_put"
-      ]
+      "settlement_price": "150000000000",
+      "shapes": {
+        "physical_single": true,
+        "collar": false,
+        "cash": { "type": "legs", "min_legs": 1, "max_legs": 4, "max_ratio": 1 }
+      }
     },
     {
-      "pda": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+      "market_pda": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
       "underlying_mint": "So11111111111111111111111111111111111111112",
       "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "expiry_ts": 4102444800,
-      "is_put": false,
       "status": "active",
-      "settlement": {
-        "type": "pending"
-      },
-      "products": [
-        "covered_call",
-        "call_spread"
-      ]
+      "settlement_price": null,
+      "shapes": {
+        "physical_single": true,
+        "collar": true,
+        "cash": { "type": "legs", "min_legs": 1, "max_legs": 4, "max_ratio": 1 }
+      }
     }
   ],
   "next_cursor": null
 }
 ```
 
-`products` lists the products enabled for the pair that fit the market's side: a subset of
-`cash_secured_put`, `put_spread` and `cash_put` on a put market, a subset of `covered_call` and
-`call_spread` on a call market. A market with none is not listed. `settlement` is `{ "type": "pending" }`
-until the market is settled, then `{ "type": "fixed", "price" }`.
+`shapes` lists what the pair allows on the market: `physical_single` (one physical option),
+`collar`, and cash packages of `cash.min_legs` to `cash.max_legs` legs with every `|ratio|` at most
+`cash.max_ratio` (`cash` is `none` for no cash packages), as in [`ShapeSet`](ws-common.md#marketinfo). A market that allows nothing is not listed. `settlement_price` is `null`
+until the market is settled, then the 1e9-scaled price.
 
 | `status` | Meaning |
 |---|---|
 | `active` | Tradable: not finalized, not disabled, before the trading cutoff |
 | `closed` | Disabled, past its trading cutoff, or expired and not yet finalized |
-| `finalized` | Settlement price published; `settlement` is `fixed` (`price` 1e9 scale) |
+| `finalized` | Settlement price published in `settlement_price` (1e9 scale) |
 
 `active=false` is not a full history: the server holds finalized markets only from the time it
 started, so a market finalized before the last restart is missing. Use your own records or the
@@ -345,10 +353,9 @@ reply without `request_id`. Fields, units and freshness rules are the same.
   "session": { "type": "continuous" },
   "markets": [
     {
-      "products": ["covered_call", "call_spread"],
+      "shapes": { "physical_single": true, "collar": true, "cash": { "type": "legs", "min_legs": 1, "max_legs": 4, "max_ratio": 1 } },
       "market_pda": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
       "expiry_ts": 4102444800,
-      "is_put": false,
       "indicatives": []
     }
   ],
@@ -369,7 +376,7 @@ The 503 is per token: while `/tokens` answers 503 for one incomplete token, the 
 
 Uses [common paging](ws-common.md#paging) over `assets`.
 
-APR range, capacity use and nearest market per asset and product: the `data` of the WS
+APR range, capacity use and nearest market per asset and `kind` (`call` or `put`): the `data` of the WS
 [`EarnSummary`](taker-api.md#earn-summary) reply without `request_id`.
 
 ```json
@@ -380,11 +387,9 @@ APR range, capacity use and nearest market per asset and product: the `data` of 
       "underlying_symbol": "SOL",
       "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "quote_symbol": "USDC",
-      "position_type": "covered_call",
-      "apr": { "type": "available", "min": 5.2, "max": 18.7 },
-      "cap_filled_pct": 0.45,
-      "cap_total": "100000000000",
-      "cap_used": "45000000000",
+      "kind": "call",
+      "apr": { "min": 5.2, "max": 18.7 },
+      "cap": { "used": "45000000000", "max": "100000000000", "utilization": 0.45 },
       "strikes_count": 3,
       "nearest_market_pda": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
       "markets_count": 2,
@@ -423,9 +428,9 @@ Paged like `/tokens` (`limit`, `cursor`), keyed by mint, `Cache-Control: public,
 `price` is USD per whole token, 1e9 scale. `unpriced` means the oracle cache has no price the
 server's trust policy accepts right now (stale, missing or too uncertain).
 
-### GET `/api/v1/prices/{mint}/history?range=day|month`
+### GET `/api/v1/prices/{mint}/history?range=day|week|month`
 
-`day`: the last day every 15 minutes. `month`: the last month every two hours.
+`day`: the last day every 15 minutes. `week` and `month`: the last week or month every two hours.
 `Cache-Control: public, max-age=60`.
 
 ```json
@@ -437,9 +442,11 @@ server's trust policy accepts right now (stale, missing or too uncertain).
 }
 ```
 
-Points are oldest first; a bucket with no Pyth price is absent, not zero. Errors:
+Points are oldest first; a bucket with no Pyth price is absent, not zero. A token priced through a
+route (for example a stake pool rate times SOL/USD) follows the product of its Pyth feeds, scaled to
+its current price; the slow non-Pyth part of the route is taken at its current value. Errors:
 `400 invalid_mint`, `404 unknown_mint` (no market uses the token), `404 history_unavailable`
-(the token is priced through more than one feed), `503 history_disabled` /
+(a routed token without a current price), `503 history_disabled` /
 `503 history_unavailable` (history cache not configured or unreachable).
 
 ---
@@ -495,8 +502,8 @@ Every per-vault route returns `404` `not_found` for an unknown vault or a PDA th
 its cycles, positions and depositor routes stay available.
 
 `/maker` quote sessions and taker WebSocket sessions subscribed to the `vaults` channel receive
-[`VaultCatalogChanged`](ws-common.md#vaultcatalogchanged) when a vault is created, re-delegated or
-closed (not when a delegate is disabled), and
+[`VaultCatalogChanged`](ws-common.md#vaultcatalogchanged) when a vault is created, gets a new delegate key or
+is closed (not when only the delegate's rights change), and
 [`VaultProjectionAdvanced`](ws-common.md#vaultprojectionadvanced) when a vault's state changes.
 Both are hints that are never replayed: re-read `/vaults` (or `/vaults/{pda}`) on them and after
 every WebSocket connect or reconnect.
@@ -505,8 +512,8 @@ every WebSocket connect or reconnect.
 
 Uses [common paging](ws-common.md#paging).
 
-Optional query: `delegate=<pubkey>` returns only vaults that key can operate as delegate: it is the
-`primary_delegate` and holds an unexpired delegate grant. A value that is not a base58 pubkey returns `400` `invalid_delegate`.
+Optional query: `delegate=<pubkey>` returns only vaults whose `primary_delegate` is that key,
+the same condition `/vault` authentication requires; its rights may be `0`. A value that is not a base58 pubkey returns `400` `invalid_delegate`.
 
 ```json
 {
@@ -547,19 +554,13 @@ Optional query: `delegate=<pubkey>` returns only vaults that key can operate as 
       "last_hwm_update_at": 40,
       "last_hwm_reset_at": 41,
       "last_settlement_at": 42,
-      "capacity": {
-        "type": "limited",
-        "cap_limit": "1000",
-        "remaining": "860"
-      },
+      "cap_limit": "1000",
       "capital_fallback_delay_seconds": 43200,
-      "next_capital_step": { "type": "none" },
-      "deposit_window": {
-        "type": "set",
-        "set_at": 1700000000
+      "next_capital_step": {
+        "type": "none"
       },
+      "deposit_window_set_at": 1700000000,
       "balances": {
-        "type": "observed",
         "main": "900",
         "second": "80",
         "live_share_supply": "80",
@@ -568,7 +569,6 @@ Optional query: `delegate=<pubkey>` returns only vaults that key can operate as 
         "slot": 1000
       },
       "staging": {
-        "type": "staged",
         "mint": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
         "from_leg": "second",
         "amount": "70",
@@ -576,11 +576,6 @@ Optional query: `delegate=<pubkey>` returns only vaults that key can operate as 
         "generation": 2
       },
       "staged_generation": 2,
-      "policy": {
-        "max_open_positions": 12,
-        "max_rebalance_drift_bps": 100,
-        "min_main_liquidity_bps": 500
-      },
       "projection": {
         "version": 10,
         "slot": 11,
@@ -589,7 +584,6 @@ Optional query: `delegate=<pubkey>` returns only vaults that key can operate as 
         "event_index": 12
       },
       "tvl_usd": {
-        "type": "priced",
         "value_1e9": "18000",
         "price_published_at": 1702600050
       },
@@ -598,43 +592,28 @@ Optional query: `delegate=<pubkey>` returns only vaults that key can operate as 
         "created_at": 1700000000,
         "computed_at": 1702600060,
         "generation": {
-          "type": "covered",
-          "started": {
-            "type": "at",
-            "at": 1700000100
-          },
+          "started_at": 1700000100,
           "premium": [
             {
               "quote_mint": "6URwbPipuA4MJLG7LCRRZuWnms3JZ9cRG3z9indXWz8G",
               "cycle": {
                 "received": "5",
-                "paid": {
-                  "type": "available",
-                  "atoms": "0"
-                }
+                "paid": "0"
               },
               "generation": {
                 "received": "50",
-                "paid": {
-                  "type": "available",
-                  "atoms": "7"
-                }
+                "paid": "7"
               }
             },
             {
               "quote_mint": "6YMEjhBqVTMaSRWcmVkLrnHZ22FWEDJEpTeonAg8GKSy",
               "cycle": {
                 "received": "0",
-                "paid": {
-                  "type": "available",
-                  "atoms": "0"
-                }
+                "paid": "0"
               },
               "generation": {
                 "received": "1",
-                "paid": {
-                  "type": "unavailable"
-                }
+                "paid": "2"
               }
             }
           ],
@@ -646,57 +625,43 @@ Optional query: `delegate=<pubkey>` returns only vaults that key can operate as 
           "depositors": 11,
           "performance": {
             "returns": {
-              "7d": {
-                "type": "insufficient_history"
-              },
+              "7d": null,
               "30d": {
-                "type": "available",
                 "return_pct": 1.5,
                 "window_start_at": 1700000100,
                 "window_end_at": 1702600000
               },
-              "90d": {
-                "type": "insufficient_history"
-              },
+              "90d": null,
               "all": {
-                "type": "available",
                 "return_pct": 2.0,
                 "window_start_at": 1700000100,
                 "window_end_at": 1702600000
               }
             },
-            "apy_30d": {
-              "type": "available",
-              "value": 19.9
-            },
-            "apy_90d": {
-              "type": "insufficient_history"
-            },
-            "max_drawdown_pct": {
-              "type": "available",
-              "value": 0.5
-            },
-            "worst_cycle_return_pct": {
-              "type": "available",
-              "value": -0.25
-            },
-            "losing_cycles": {
-              "type": "available",
-              "value": 1
-            },
+            "apy_30d": 19.9,
+            "apy_90d": null,
+            "max_drawdown_pct": 0.5,
+            "worst_cycle_return_pct": -0.25,
+            "losing_cycles": 1,
             "cycles_completed": 4
           }
         }
       },
       "metadata": {
-        "type": "set",
         "name": "SOL vault",
         "curator": "Acta",
         "strategy": "Weekly covered calls",
         "description": null,
         "website": "https://acta.markets",
         "twitter": "acta_markets",
-        "logo_url": null
+        "logo_url": null,
+        "featured": {
+          "rank": 1,
+          "estimate": {
+            "staking_apr_bps": 700,
+            "premium_apr_bps": 1100
+          }
+        }
       }
     }
   ],
@@ -710,19 +675,22 @@ Optional query: `delegate=<pubkey>` returns only vaults that key can operate as 
 | `safety` | `normal`, `frozen`, `emergency_unwind`, `withdraw_only`, `closing` |
 | `main_token_program` / `second_token_program` | `legacy_spl`, `token_2022` |
 | `total_shares` | Boundary checkpoint adjusted for contract mint/burn — **not** live SPL supply. Use `balances.live_share_supply` for the observed supply. |
-| `balances` | `{ "type": "observed", "main", "second", "live_share_supply", "manager_stake_shares", "observed_at", "slot" }` from the balance watcher, or `{ "type": "unobserved" }` before the first observation lands. |
+| `balances` | `{ "main", "second", "live_share_supply", "manager_stake_shares", "observed_at", "slot" }` from the balance watcher, or `null` before the first observation lands. |
 | `capital_fallback_delay_seconds` | Delay (default `43200`, max `259200`) after which anyone, not only the operator, may process a queued request. In `idle` it counts from the request's `created_at`; in `processing_capital` it counts from `active_expiry_ts`. In `idle`, deposits also need priced equity, which a non-operator can only compute with an aged withdraw request; otherwise cancel the deposit. |
-| `next_capital_step` | The capital instruction the vault's state requires next: `none`, `await_unstage` (a staged swap must unstage before equity or finalization), `compute_equity`, `process_deposits { count }`, `process_withdrawals { count }`, `finalize_cycle`, `finalize_shutdown { opens_at }` (Closing to WithdrawOnly: governance any time, anyone from `opens_at`), `unlock_manager_stake`, `close_vault`. When to open or close the deposit window is the operator's policy and reads as `none`. The contract can still refuse `compute_equity` when main does not cover the queued withdrawals plus `min_main_liquidity_bps`: rebalance to main first. |
-| `staging` | `{ "type": "none" }` unless half of a [two-transaction swap](../quickstart/vault-operator-guide.md#two-transaction-swaps) is open: `{ "type": "staged", "mint", "from_leg": "main" \| "second", "amount", "staged_at", "generation" }`. `amount` (atoms of `mint`, decimal string) has left `from_leg` for the vault's account of `mint` and is not counted in `equity`. `staged_at` (Unix seconds) is the first stage. Capital processing waits until it is back. |
-| `deposit_window` | `{ "type": "set", "set_at" }`: chain time of the last `SetAcceptingDeposits`; `{ "type": "unset" }` if the window was never set. |
+| `next_capital_step` | The capital instruction the vault's state requires next: `none`, `await_unstage` (a staged swap must unstage before equity or finalization), `compute_equity`, `process_deposits { count }`, `process_withdrawals { count }`, `finalize_cycle`, `finalize_shutdown { opens_at }` (Closing to WithdrawOnly: governance any time, anyone from `opens_at`), `unlock_manager_stake`, `close_vault`. When to open or close the deposit window is the operator's policy and reads as `none`. The contract can still refuse `compute_equity` when main does not cover the queued withdrawals: rebalance to main first. |
+| `staging` | `null` unless half of a [two-transaction swap](../quickstart/vault-operator-guide.md#two-transaction-swaps) is open: `{ "mint", "from_leg": "main" \| "second", "amount", "staged_at", "generation" }`. `amount` (atoms of `mint`, decimal string) has left `from_leg` for the vault's account of `mint` and is not counted in `equity`. `staged_at` (Unix seconds) is the first stage. Capital processing waits until it is back. |
+| `deposit_window_set_at` | Chain time of the last `SetAcceptingDeposits`; `null` if the window was never set. |
+| `active_expiry_ts` | Expiry of the running cycle; `null` when no cycle runs. |
+| `last_hwm_reset_at` | Chain time of the last high-water-mark reset; `null` if it was never reset. |
 | `projection` | Position of this row in the venue's on-chain event history. Compare `slot` / `transaction_index` / `event_index` to detect staleness. |
 | `second_leg_generation`, `staged_generation` | Generation counters. |
-| `capacity` | Tagged union. `{ "type": "unlimited" }` when the on-chain cap is `0`. Otherwise `{ "type": "limited", "cap_limit", "remaining" }` in main atoms, with `remaining = max(0, cap_limit − equity − pending_deposit_amount)`. |
+| `metadata.featured` | Earn's lineup, set by Acta: `{ "rank", "estimate" }` (lower `rank` first), or `null` when the vault is not listed. `estimate` is `{ "staking_apr_bps", "premium_apr_bps" }`, an assumption shown until the vault has its own returns and never a live result, or `null`. |
+| `cap_limit` | The on-chain deposit cap in main atoms; `"0"` is no cap. Room left is `max(0, cap_limit − equity − pending_deposit_amount)`. |
 | `stats` | Indexed statistics, refreshed every 60 s. `{ "type": "not_indexed" }` until they load; `{ "type": "behind", "created_at" }` while they are for an older capital generation than `capital_generation`; `{ "type": "current", "created_at", "computed_at", "generation" }` otherwise. `created_at` is the chain time of the vault's creation. |
-| `tvl_usd` | `{ "type": "priced", "value_1e9", "price_published_at" }`: indicative `equity` at the main mint's USD oracle price, 1e9 scale; `{ "type": "unpriced" }` without a fresh price. |
-| `stats.generation` | `{ "type": "none" }` when the generation's history is not covered yet. Otherwise `{ "type": "covered", "started", "premium", "fees", "depositors", "performance" }`. `started` is `{ "type": "at", "at" }` or `{ "type": "no_checkpoint" }`. `premium`: per quote mint, quote atoms received as writer and paid as holder (gross premium) in the current cycle and the generation; `paid` is `{ "type": "unavailable" }` when a holder leg's market lacks decimals or its open price. `fees`: assessed management and performance fees and realized fee value of the generation, in main atoms. `depositors`: wallets with a processed deposit in the generation. |
-| `stats.generation.performance` | `returns` per window (`7d`, `30d`, `90d`, `all`): `{ "type": "available", "return_pct", "window_start_at", "window_end_at" }`, the booked share price return after fees in percent (`1.0` = 1%), or `{ "type": "insufficient_history" }` when the generation is younger than the window. `apy_30d`, `apy_90d` (the 30- and 90-day returns annualized by compounding), `max_drawdown_pct` (largest peak-to-trough fall of the booked share price), `worst_cycle_return_pct` and `losing_cycles` are `{ "type": "available", "value" }` or `{ "type": "insufficient_history" }`. `cycles_completed` counts finished cycles of the generation. |
-| `metadata` | `{ "type": "none" }` when the operator set none. Otherwise `{ "type": "set", "name", "curator", "strategy", "description", "website", "twitter", "logo_url" }`. The six fields after `name` are free text the operator may leave out, so they are the API's only nullable values besides `next_cursor`. URLs are `https://`; `twitter` is a bare handle, no `@`. Edits appear within about a minute. Display only; `governance` is the authority, so show it next to the name. |
+| `tvl_usd` | `{ "value_1e9", "price_published_at" }`: indicative `equity` at the main mint's USD oracle price, 1e9 scale; `null` without a fresh price. |
+| `stats.generation` | `null` when the generation's history is not covered yet. Otherwise `{ "started_at", "premium", "fees", "depositors", "performance" }`. `started_at` is `null` without a checkpoint. `premium`: per quote mint, quote atoms received when the counterparty pays, and paid when the vault pays (protocol fee included), in the current cycle and the generation. `fees`: assessed management and performance fees and realized fee value of the generation, in main atoms. `depositors`: wallets with a processed deposit in the generation. |
+| `stats.generation.performance` | `returns` per window (`7d`, `30d`, `90d`, `all`): `{ "return_pct", "window_start_at", "window_end_at" }`, the booked share price return after fees in percent (`1.0` = 1%), or `null` when the generation is younger than the window. `apy_30d`, `apy_90d` (the 30- and 90-day returns annualized by compounding), `max_drawdown_pct` (largest peak-to-trough fall of the booked share price), `worst_cycle_return_pct` and `losing_cycles` are a number, or `null` without enough history. `cycles_completed` counts finished cycles of the generation. |
+| `metadata` | `null` when the operator set none. Otherwise `{ "name", "curator", "strategy", "description", "website", "twitter", "logo_url", "featured" }`. The six fields after `name` are free text the operator may leave out (`null`). URLs are `https://`; `twitter` is a bare handle, no `@`. Edits appear within about a minute. Display only; `governance` is the authority, so show it next to the name. |
 
 ### GET `/api/v1/vaults/{pda}`
 
@@ -750,28 +718,20 @@ Query:
       "order_id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
       "role": "writer",
       "market_pda": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
-      "position_type": "cash_secured_put",
-      "strike": "150000000000",
-      "product": {
-        "type": "physical"
+      "terms": {
+        "settlement": "physical",
+        "legs": [{"kind": "put", "strike": "150000000000", "ratio": -1}]
       },
+      "collateral": { "type": "quote", "atoms": "300000000" },
       "quantity": "2000000000",
-      "net_premium": "12500000",
+      "premium_atoms": "-12500000",
       "counterparty_owner": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-      "funded_amount": {
-        "type": "available",
-        "atoms": "300000000"
-      },
+      "funded_amount": "300000000",
       "status": "funded",
-      "close": {
-        "type": "open"
-      },
+      "close": { "type": "open" },
       "created_at": 10,
       "acquired_at": 11,
-      "transaction": {
-        "type": "known",
-        "signature": "sig"
-      }
+      "transaction_signature": "sig"
     },
     {
       "vault_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
@@ -779,32 +739,25 @@ Query:
       "order_id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
       "role": "holder",
       "market_pda": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
-      "position_type": "cash_put",
-      "strike": "900",
-      "product": {
-        "type": "spread",
-        "upper_strike": "900",
-        "collateral": "20"
-      },
+      "terms": { "settlement": "cash", "legs": [{"kind": "put", "strike": "900", "ratio": 1}] },
+      "collateral": { "type": "quote", "atoms": "0" },
       "quantity": "5",
-      "net_premium": "7",
+      "premium_atoms": "7",
       "counterparty_owner": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-      "funded_amount": {
-        "type": "available",
-        "atoms": "8"
-      },
+      "funded_amount": "8",
       "status": "settled",
       "close": {
-        "type": "closed",
+        "type": "settled",
         "closed_at": 12,
-        "is_otm": true
+        "settlement": {
+          "type": "cash",
+          "settlement_price": "950",
+          "received": { "underlying": "0", "quote": "14" }
+        }
       },
       "created_at": 10,
       "acquired_at": 11,
-      "transaction": {
-        "type": "known",
-        "signature": "sig"
-      }
+      "transaction_signature": "sig"
     }
   ],
   "next_cursor": "412:3:1:7cVfgArCheMR6Cs4t6vz5rfnqd56vZq4ndaBrY5xkxXy"
@@ -814,15 +767,14 @@ Query:
 | Field | Values / meaning |
 |---|---|
 | `role` | `writer` (the vault posted collateral) or `holder` (the vault bought the option) |
-| `position_type` | `covered_call`, `cash_secured_put`, `call_spread`, `put_spread`, `cash_put` |
-| `strike` | Strike in 1e9 scale. The lower strike for `call_spread` and `put_spread`; `K` for a cash put, equal to its `upper_strike` |
-| `product` | `{ "type": "physical" }` for covered calls and cash-secured puts. `{ "type": "spread", "upper_strike", "collateral" }` for spreads and cash puts: the upper strike and the quote atoms the position reserves |
-| `net_premium` | Net premium in quote atoms after the protocol fee; negative for a `holder` row |
+| `terms` | The vault's own side: `settlement` and its legs `{ kind, strike, ratio }`, strikes in 1e9 scale, a positive `ratio` long |
+| `collateral` | What the vault locked at open: `{ "type": "underlying" \| "quote", "atoms" }`. A covered-call or collar writer locks the underlying; every other side locks quote, `0` when it locks nothing |
+| `premium_atoms` | Quote atoms the vault paid at open, protocol fee included (positive), or received (negative) |
 | `status` | `open`, `funded`, `liquidated`, `settled` |
-| `funded_amount` | `{ "type": "available", "atoms" }` in the funding mint, or `{ "type": "unavailable" }` when no funding amount was recorded |
-| `close` | `{ "type": "open" }`, or `{ "type": "closed", "closed_at", "is_otm" }` once the position is settled or liquidated |
+| `funded_amount` | Atoms of the funding mint, or `null` when no funding amount was recorded |
+| `close` | `{ "type": "open" }`; `{ "type": "liquidated", "closed_at", "settlement_price", "received": { "underlying", "quote" } }`; or `{ "type": "settled", "closed_at", "settlement" }`. `settlement` is the position's settlement by kind, as on WS position rows: `physical { settlement_price, is_otm, received }`, `not_exercised { settlement_price, received }`, `cash { settlement_price, received }` or `collar { settlement_price, zone, received }`. `received` is the atoms of each mint the vault took |
 | `counterparty_owner` | The other side's wallet |
-| `transaction` | `{ "type": "known", "signature" }` of the open, or `{ "type": "unknown" }` when it was projected without its transaction |
+| `transaction_signature` | The open's transaction, or `null` when it was projected without its transaction |
 | `next_cursor` | `slot:transaction_index:event_index:position`. Opaque — pass it back verbatim. `null` on the last page. |
 
 A malformed `cursor` returns `400` with code `invalid_cursor`.
@@ -850,111 +802,69 @@ Open and funded positions with an indicative spot. Positions are reloaded after 
     {
       "position_pda": "7Z8ftDAzMvoyXnGEJye8DurzgQQXLAbYCaeeesM7UKHa",
       "market_pda": "7d3y2WdzxE7CfsWjkGy3WndkvZcj1EHMkzKJiFPiDecH",
-      "position_type": "covered_call",
+      "terms": {
+        "settlement": "physical",
+        "legs": [{"kind": "call", "strike": "140000000000", "ratio": -1}]
+      },
       "role": "writer",
       "status": "open",
-      "strike": "140000000000",
       "quantity": "2000000000",
       "expiry_ts": 1703000000,
       "underlying_mint": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
       "quote_mint": "6URwbPipuA4MJLG7LCRRZuWnms3JZ9cRG3z9indXWz8G",
-      "decimals": {
-        "type": "known",
-        "underlying": 9,
-        "quote": 6
-      },
-      "spot": {
-        "type": "priced",
-        "price": "150000000000",
-        "published_at": 1702600000
-      },
-      "moneyness": {
-        "type": "available",
-        "distance_pct": -6.666666666666667,
-        "itm": true
-      },
-      "intrinsic": {
-        "type": "available",
-        "atoms": "-20000000"
-      }
+      "decimals": { "underlying": 9, "quote": 6 },
+      "spot": { "price": "150000000000", "published_at": 1702600000 },
+      "moneyness": { "distance_pct": -6.666666666666667, "itm": true },
+      "intrinsic": "-20000000"
     },
     {
       "position_pda": "7gyGAp71YXQRoxmFBaHxofQXAipvgHyBKPyxmdSJxyvz",
       "market_pda": "7d3y2WdzxE7CfsWjkGy3WndkvZcj1EHMkzKJiFPiDecH",
-      "position_type": "cash_secured_put",
+      "terms": {
+        "settlement": "physical",
+        "legs": [{"kind": "put", "strike": "155000000000", "ratio": 1}]
+      },
       "role": "holder",
       "status": "funded",
-      "strike": "155000000000",
       "quantity": "2000000000",
       "expiry_ts": 1703000000,
       "underlying_mint": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
       "quote_mint": "6URwbPipuA4MJLG7LCRRZuWnms3JZ9cRG3z9indXWz8G",
-      "decimals": {
-        "type": "known",
-        "underlying": 9,
-        "quote": 6
-      },
-      "spot": {
-        "type": "priced",
-        "price": "150000000000",
-        "published_at": 1702600000
-      },
-      "moneyness": {
-        "type": "available",
-        "distance_pct": -3.3333333333333335,
-        "itm": true
-      },
-      "intrinsic": {
-        "type": "available",
-        "atoms": "10000000"
-      }
+      "decimals": { "underlying": 9, "quote": 6 },
+      "spot": { "price": "150000000000", "published_at": 1702600000 },
+      "moneyness": { "distance_pct": -3.3333333333333335, "itm": true },
+      "intrinsic": "10000000"
     },
     {
       "position_pda": "7porTR32j7zt69GG4AwoPQx3f3FL2RLpSDKGtPXWTeaQ",
       "market_pda": "7ktZK7a28phex41kcsct6YBHQt38MMezsoecq1UuiKFh",
-      "position_type": "covered_call",
+      "terms": {
+        "settlement": "physical",
+        "legs": [{"kind": "call", "strike": "140000000000", "ratio": -1}]
+      },
       "role": "writer",
       "status": "open",
-      "strike": "140000000000",
       "quantity": "2000000000",
       "expiry_ts": 1703000000,
       "underlying_mint": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
       "quote_mint": "6YMEjhBqVTMaSRWcmVkLrnHZ22FWEDJEpTeonAg8GKSy",
-      "decimals": {
-        "type": "unknown"
-      },
-      "spot": {
-        "type": "unpriced"
-      },
-      "moneyness": {
-        "type": "unavailable"
-      },
-      "intrinsic": {
-        "type": "unavailable"
-      }
+      "decimals": null,
+      "spot": null,
+      "moneyness": null,
+      "intrinsic": null
     }
   ],
   "next_cursor": null,
   "totals": [
     {
       "quote_mint": "6URwbPipuA4MJLG7LCRRZuWnms3JZ9cRG3z9indXWz8G",
-      "notional_at_strike": {
-        "type": "available",
-        "atoms": "590000000"
-      },
-      "outstanding_intrinsic": {
-        "type": "available",
-        "atoms": "-10000000"
-      }
+      "notional_at_strike": "590000000",
+      "outstanding_intrinsic": "-10000000"
     },
     {
       "quote_mint": "6YMEjhBqVTMaSRWcmVkLrnHZ22FWEDJEpTeonAg8GKSy",
-      "notional_at_strike": {
-        "type": "unavailable"
-      },
-      "outstanding_intrinsic": {
-        "type": "unavailable"
-      }
+      "notional_at_strike": null,
+      "outstanding_intrinsic": null
     }
   ]
 }
@@ -962,11 +872,11 @@ Open and funded positions with an indicative spot. Positions are reloaded after 
 
 | Field | Values / meaning |
 |---|---|
-| `spot` | `{ "type": "priced", "price", "published_at" }`: underlying price in quote, 1e9 scale, from the oracle cache; `{ "type": "unpriced" }` when a leg is stale or retired |
-| `moneyness` | `{ "type": "available", "distance_pct", "itm" }` for covered calls and cash-secured puts against a priced spot; `{ "type": "unavailable" }` otherwise. `distance_pct` is `100 × (strike − spot) / spot` for a call and `100 × (spot − strike) / spot` for a put; positive is out of the money. `itm` is `spot` past the strike; equality is out of the money |
-| `intrinsic` | `{ "type": "available", "atoms" }`: value moved if the position expired at `spot`, in quote atoms: `0` out of the money, positive for `holder`, negative for `writer`. Not a cash flow or fair value (time value is ignored). `{ "type": "unavailable" }` without a spot, for spreads, or when decimals are unknown |
-| `decimals` | `{ "type": "known", "underlying", "quote" }`, or `{ "type": "unknown" }` when market metadata is missing |
-| `totals` | Per quote mint: `notional_at_strike` and `outstanding_intrinsic` (signed), each `{ "type": "available", "atoms" }` or `{ "type": "unavailable" }` when any of its positions lacks the value |
+| `spot` | `{ "price", "published_at" }`: underlying price in quote, 1e9 scale, from the oracle cache; `null` when a leg is stale or retired |
+| `moneyness` | `{ "distance_pct", "itm" }` for a single physical option against a priced spot; `null` otherwise. `distance_pct` is `100 × (strike − spot) / spot` for a call and `100 × (spot − strike) / spot` for a put; positive is out of the money. `itm` is `spot` past the strike; equality is out of the money |
+| `intrinsic` | Value moved if the position expired at `spot`, in quote atoms: `0` out of the money, positive for `holder`, negative for `writer`. Not a cash flow or fair value (time value is ignored). A package counts `Σ ratio × leg intrinsic`. `null` without a spot or when decimals are unknown |
+| `decimals` | `{ "underlying", "quote" }`, or `null` when market metadata is missing |
+| `totals` | Per quote mint: `notional_at_strike` and `outstanding_intrinsic` (signed), each quote atoms, or `null` when any of its positions lacks the value |
 
 ### GET `/api/v1/vaults/{pda}/obligations`
 
@@ -989,7 +899,7 @@ an older one returns `409` `projection_behind`, retry shortly.
         "wallet": "5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84",
         "amount": "1000000",
         "created_at": 1710000000,
-        "transaction": { "type": "known", "signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S" }
+        "transaction_signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S"
       }
     ],
     "next_cursor": null
@@ -1017,7 +927,7 @@ an older one returns `409` `projection_behind`, retry shortly.
 `funding` is what `FundPositionForVaultHolder` transfers to exercise one (the strike notional in
 the quote mint for a call, `quantity` of the underlying for a put). Unfunded at expiry, it settles as
 not exercised. `pending_updates[].kind` is `cap_limit`, `fees`, `hwm_reset`, `capabilities`,
-`policy`, `governance_authority` or `second_leg`.
+`governance_authority` or `second_leg`.
 
 | Status | Code | When |
 |---|---|---|
@@ -1039,10 +949,7 @@ Cycles are returned newest first.
   "cycles": [
     {
       "cycle_number": 13,
-      "capital_generation": {
-        "type": "known",
-        "generation": 8
-      },
+      "capital_generation": 8,
       "expiry_ts": 1703209600,
       "started_at": 1702604800,
       "share_price_start": "1012500000",
@@ -1051,10 +958,7 @@ Cycles are returned newest first.
         "type": "priced",
         "share_price_end": "1020000000",
         "equity_end": "102000000000",
-        "return_pct": {
-          "type": "available",
-          "value": 0.0074
-        }
+        "return_pct": 0.0074
       },
       "positions_opened": 2,
       "positions_settled": 2,
@@ -1063,10 +967,7 @@ Cycles are returned newest first.
     },
     {
       "cycle_number": 12,
-      "capital_generation": {
-        "type": "known",
-        "generation": 8
-      },
+      "capital_generation": 8,
       "expiry_ts": 1702604600,
       "started_at": 1701999800,
       "share_price_start": "1000000000",
@@ -1076,10 +977,7 @@ Cycles are returned newest first.
         "finished_at": 1702604800,
         "share_price_end": "1012500000",
         "equity_end": "101250000000",
-        "return_pct": {
-          "type": "available",
-          "value": 0.0125
-        }
+        "return_pct": 0.0125
       },
       "positions_opened": 4,
       "positions_settled": 4,
@@ -1088,10 +986,7 @@ Cycles are returned newest first.
     },
     {
       "cycle_number": 11,
-      "capital_generation": {
-        "type": "known",
-        "generation": 7
-      },
+      "capital_generation": 7,
       "expiry_ts": 1701999600,
       "started_at": 1701394800,
       "share_price_start": "1000000000",
@@ -1101,10 +996,7 @@ Cycles are returned newest first.
         "finished_at": 1701999800,
         "share_price_end": "1012500000",
         "equity_end": "101250000000",
-        "return_pct": {
-          "type": "available",
-          "value": 0.0125
-        }
+        "return_pct": 0.0125
       },
       "positions_opened": 4,
       "positions_settled": 4,
@@ -1113,9 +1005,7 @@ Cycles are returned newest first.
     },
     {
       "cycle_number": 10,
-      "capital_generation": {
-        "type": "unknown"
-      },
+      "capital_generation": null,
       "expiry_ts": 1701394600,
       "started_at": 1700789800,
       "share_price_start": "1000000000",
@@ -1125,10 +1015,7 @@ Cycles are returned newest first.
         "finished_at": 1701394800,
         "share_price_end": "1012500000",
         "equity_end": "101250000000",
-        "return_pct": {
-          "type": "available",
-          "value": 0.0125
-        }
+        "return_pct": 0.0125
       },
       "positions_opened": 4,
       "positions_settled": 4,
@@ -1142,10 +1029,8 @@ Cycles are returned newest first.
 
 `state` is `{ "type": "running" }`, then `{ "type": "priced", "share_price_end", "equity_end", "return_pct" }`
 once equity is computed at the boundary, then `{ "type": "finished", "finished_at", "share_price_end",
-"equity_end", "return_pct" }`. `return_pct` is `{ "type": "available", "value" }` or
-`{ "type": "unavailable" }` when the start share price is zero. `capital_generation` is
-`{ "type": "known", "generation" }`, or `{ "type": "unknown" }` for cycles recorded before generations
-were tracked.
+"equity_end", "return_pct" }`. `return_pct` is `null` when the start share price is zero.
+`capital_generation` is `null` for cycles recorded before generations were tracked.
 `return_pct` is a display value; compute exact returns from the share prices with BigInt.
 
 ### GET `/api/v1/vaults/{pda}/swaps`
@@ -1164,7 +1049,7 @@ The vault's executed swaps, newest first. Query: optional `limit` (default 50, m
       "amount_in": "1000000",
       "amount_out": "6500000",
       "created_at": 1710000000,
-      "transaction": { "type": "known", "signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S" }
+      "transaction_signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S"
     }
   ],
   "next_cursor": "811"
@@ -1173,7 +1058,8 @@ The vault's executed swaps, newest first. Query: optional `limit` (default 50, m
 
 `kind.type` is `rebalance`, `recovery`, `emergency_convert` or `closing_convert`, each with
 `direction` (`main_to_second` or `second_to_main`), or `stage` / `unstage` with `leg` (`main` or
-`second`), the staging `mint` and its `generation`. `next_cursor` is `null` on the last page.
+`second`), the staging `mint` and its `generation`. `transaction_signature` is always present.
+`next_cursor` is `null` on the last page.
 
 | Status | Code | When |
 |---|---|---|
@@ -1189,7 +1075,7 @@ Uses [common paging](ws-common.md#paging).
 Pending capital requests, for curators batching `ProcessDeposits` / `ProcessWithdrawals`.
 Query: optional `limit` (default 50, maximum 200) and `cursor`; see [common paging](ws-common.md#paging).
 Requests are ordered by wallet; `next_cursor` is `null` on the last page. Withdraw requests carry
-`shares` instead of `amount`. `transaction` is `{ "type": "unknown" }` when the request was projected without its transaction.
+`shares` instead of `amount`. `transaction_signature` is `null` when the request was projected without its transaction.
 
 ```json
 {
@@ -1198,7 +1084,7 @@ Requests are ordered by wallet; `next_cursor` is `null` on the last page. Withdr
       "wallet": "5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84",
       "amount": "1000000",
       "created_at": 1710000000,
-      "transaction": { "type": "known", "signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S" }
+      "transaction_signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S"
     }
   ],
   "next_cursor": null
@@ -1217,7 +1103,7 @@ Requests are ordered by wallet; `next_cursor` is `null` on the last page. Withdr
 ### GET `/api/v1/vaults/{pda}/depositors/{wallet}`
 
 The wallet's pending requests and lifetime totals. A wallet that never used the vault gets `200`
-with `deposit_request`, `withdraw_request` and `totals` all `{ "type": "none" }`. A request's `created_at` is chain
+with `deposit_request`, `withdraw_request` and `totals` all `null`. A request's `created_at` is chain
 block time. `totals.total_withdrawn` counts the main leg only; second-leg payouts (final redemption)
 appear per event as `second_amount` in the history.
 
@@ -1226,14 +1112,12 @@ appear per event as `second_amount` in the history.
   "vault_pda": "BrzbURisaiBieZvzBQYGyjwVSFZdsMU7TscaqcAjqKue",
   "wallet": "5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84",
   "deposit_request": {
-    "type": "pending",
     "amount": "1000000",
     "created_at": 1710000000,
-    "transaction": { "type": "known", "signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S" }
+    "transaction_signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S"
   },
-  "withdraw_request": { "type": "none" },
+  "withdraw_request": null,
   "totals": {
-    "type": "recorded",
     "shares_minted": "1000000000",
     "shares_burned": "0",
     "total_deposited": "1000000",
@@ -1256,9 +1140,8 @@ Query: optional `limit` (default 50, maximum 200) and `cursor`; see [common pagi
       "vault_pda": "BrzbURisaiBieZvzBQYGyjwVSFZdsMU7TscaqcAjqKue",
       "action": "deposit_processed",
       "amount": "1000000",
-      "second_amount": "0",
       "shares": "1000000000",
-      "boundary_price": { "type": "set", "share_price": "1000000000" },
+      "share_price": "1000000000",
       "occurred_at": 1710000000,
       "transaction_signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S"
     }
@@ -1269,8 +1152,8 @@ Query: optional `limit` (default 50, maximum 200) and `cursor`; see [common pagi
 
 | Field | Values / meaning |
 |---|---|
-| `action` | `deposit_processed`, `withdraw_processed`, `deposit_cancelled`, `withdraw_cancelled`, `deposit_refunded` |
-| `boundary_price` | `{ "type": "set", "share_price" }`: the share price the request was processed at; `{ "type": "none" }` for cancellations and refunds |
+| `action` | What happened, and the fields it carries: `deposit_processed { amount, shares, share_price }`, `withdraw_processed { amount, second_amount, shares, share_price }`, `deposit_cancelled { amount }`, `withdraw_cancelled { shares }`, `deposit_refunded { amount }` |
+| `share_price` | The share price the request was processed at |
 | `next_cursor` | Opaque — pass it back verbatim. `null` on the last page. |
 
 ### GET `/api/v1/depositors/{wallet}`
@@ -1290,9 +1173,9 @@ the same shape as `/vaults/{pda}/depositors/{wallet}`.
     {
       "vault_pda": "BrzbURisaiBieZvzBQYGyjwVSFZdsMU7TscaqcAjqKue",
       "wallet": "5DNHbugre3SXXogpZroA5SEsENdAd69AfNK5Z7ZCWr84",
-      "deposit_request": { "type": "none" },
-      "withdraw_request": { "type": "none" },
-      "totals": { "type": "none" }
+      "deposit_request": null,
+      "withdraw_request": null,
+      "totals": null
     }
   ],
   "next_cursor": null
@@ -1464,14 +1347,16 @@ authenticated maker/taker session protocols for participant-specific state.
   "usd": { "notional_24h": "1500.00", "premium_24h": "49.00", "priced_trades_24h": 149 },
   "total_volume_24h": "1000000",
   "total_trades_24h": 150,
-  "spread_trades_24h": 20,
+  "structure_trades_24h": 20,
   "active_markets": 12,
   "active_makers": 5,
-  "connected_makers": 3
+  "connected_makers": 3,
+  "usd_30d": { "notional": "886070.81", "premium": "6592.22", "priced_trades": 4509 },
+  "usd_all_time": { "notional": "1047451.32", "premium": "7458.90", "priced_trades": 13006 }
 }
 ```
 
-This differs from WS `GlobalStats` in `Snapshot` and `StatsUpdate`. HTTP includes `connected_makers` (live WS sessions) and `spread_trades_24h`, and omits `total_price_24h` and `active_rfqs`. The route needs the database (`503` `db_disabled` without one).
+This differs from WS `GlobalStats` in `Snapshot` and `StatsUpdate`. Both count trades of cash packages and collars in `structure_trades_24h`. HTTP includes `connected_makers` (live WS sessions) and omits `total_price_24h` and `active_rfqs`. The route needs the database (`503` `db_disabled` without one).
 
 `usd` separates underlying notional from gross paid premium, both as exact decimal
 dollar strings. Prices are captured from the trusted local oracle cache when the
@@ -1479,6 +1364,10 @@ signed transaction is submitted; only confirmed trades are counted. USDC uses it
 oracle price too. `priced_trades_24h < total_trades_24h` means some confirmed trades
 lack a stored USD valuation; those are not repriced using today's market.
 `total_volume_24h` is a raw aggregate string, not dollars.
+
+`usd_30d` and `usd_all_time` total every confirmed order with a USD valuation, cash packages and collars included
+(`usd` counts covered calls and cash-secured puts only): notional and gross paid premium as exact
+dollar strings, and the number of orders counted.
 
 ---
 

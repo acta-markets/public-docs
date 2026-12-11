@@ -2,7 +2,7 @@
 
 How to run a headless client (a bot, a strategy loop or an LLM agent) against Acta. The protocol is
 the same one the web app uses; this page covers what changes when nobody watches the session.
-Examples use the TypeScript SDK (`@acta-markets/ts-sdk` 0.9.0 or later).
+Examples use the TypeScript SDK (`@acta-markets/ts-sdk` 0.12.0 or later).
 
 ## Headless keypair
 
@@ -12,14 +12,14 @@ agent's process can read and nothing else can:
 ```typescript
 import { readFileSync } from "node:fs";
 import { KeypairAuthProvider } from "@acta-markets/ts-sdk";
-import { ActaWsClient } from "@acta-markets/ts-sdk/ws";
+import { ActaWsClient, SHAPES_ALL } from "@acta-markets/ts-sdk/ws";
 
 const auth = await KeypairAuthProvider.fromJson(readFileSync(process.env.ACTA_KEYPAIR!, "utf8"));
 const ws = new ActaWsClient({
   url: "wss://devnet-api.acta.markets",
   role: "taker",
   onDisconnect: "keep_quotes",
-  products: ["covered_call", "cash_secured_put", "call_spread", "put_spread", "cash_put"],
+  shapes: SHAPES_ALL,
   clientName: "my-agent",
   clientVersion: "0.1.0",
   autoReconnect: true,
@@ -41,28 +41,29 @@ Creating an RFQ broadcasts it to makers. To learn a price without that, read ind
 the fill locally:
 
 ```typescript
-import { grossFromIndicative1e9, previewFill } from "@acta-markets/ts-sdk/ws";
+import { cashSecuredPut, describe, grossFromIndicative1e9, previewFill } from "@acta-markets/ts-sdk/ws";
 
-const terms = { type: "cash_secured_put", strike: "136000000000" } as const;
+const terms = cashSecuredPut(136_000_000_000n); // write a put: put 136 -1, physical
 const fees = quoteToken.protocol_fees; // /tokens or GetTokens, per quote token
+// A written option's indicative is net of the fee; the price is the gross, negative: you receive it.
+const gross = grossFromIndicative1e9(BigInt(strikePrice), terms, fees); // a strike's `price` of type "quoted"
 const preview = previewFill({
   terms,
-  side: "sell",
-  quantity: "1000000000",
-  // A sell indicative is already net of the fee; previewFill takes the gross price.
-  price1e9: grossFromIndicative1e9(strikePrice, "sell", terms, fees), // a strike's `price` of type "quoted"
+  price: (-gross).toString(),
+  quantity: 1_000_000_000n,
   fees,
   underlyingDecimals: 9,
   quoteDecimals: 6,
 });
-// preview.premium.{grossAtoms, feeAtoms, netAtoms}, preview.collateral,
-// preview.breakeven1e9, preview.maxProfitAtoms, preview.maxLossAtoms
+// preview.premium.{grossAtoms, feeAtoms, netAtoms}, preview.collateral.{asset, atoms}
+const view = describe(terms, -gross); // view.maxProfit, view.maxLoss, view.breakevens, view.pnl(S)
 ```
 
-The fee follows the program's rule: the smaller of `premium_bps` of the price and `volume_bps` of the
-strike (or spread width). An indicative is the median of maker answers, net of the fee on a sell and
-gross on a buy; it is not a firm quote. With a real quote, pass `QuoteReceived.price`, which is gross.
-Indicatives exist for covered calls and cash-secured puts only.
+The fee follows the program's rule: a single option pays the smaller of `premium_bps` of the price and
+`volume_bps` of the strike; a cash package or collar pays the volume fee. An indicative is the median
+of maker answers, net of the fee for a written option and gross for a bought one; it is not a firm
+quote. With a real quote, pass `QuoteReceived.price`, which is the signed gross price. Indicatives exist
+for covered calls and cash-secured puts only.
 
 ## One trade
 
@@ -97,7 +98,7 @@ twice. The SDK owns both:
 
 ```typescript
 const created = await ws.createRfqOnce({
-  market_pda: market, terms, side: "sell", quantity, timeout_seconds: 30,
+  market_pda: market, terms, quantity, timeout_seconds: 30,
 });
 
 const outcome = await ws.submitOrderOnce({ orderIdHex, txBase64: signedTx });
@@ -155,13 +156,13 @@ Most agent bugs here are unit bugs.
 
 | Value | Unit |
 |---|---|
-| `quantity`, `size_rule` | Underlying atoms, for every product, including puts and spreads |
-| `strike`, `price`, `net_price`, indicatives, `underlying_price` | Quote per whole underlying, scaled by 1e9 |
+| `quantity`, `size_rule` | Underlying atoms, for every package |
+| leg `strike`, `price`, `net_price`, indicatives, `underlying_price` | Quote per whole underlying, scaled by 1e9; `price` and `net_price` are signed, positive when you pay |
 | `collateral`, premium totals | Atoms of the collateral mint: underlying for a covered call, quote otherwise |
 | `protocol_fees` | Basis points, per quote token |
 
-- `price` is gross. A seller receives `net_price`, the price after the protocol fee; a buyer pays
-  `price`.
+- `price` is gross. `net_price` is your side after the protocol fee: the receiver gets the gross
+  less the fee, the payer pays the gross or the fee when that is larger.
 - A cash-secured put is sized in underlying atoms, not in quote. Convert a quote budget with
   `quoteAmountToQuantity`, then snap it to the size rule.
 - Amounts are decimal strings on the wire and in the SDK types. Do money math in `bigint`

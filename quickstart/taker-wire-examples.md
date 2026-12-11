@@ -6,7 +6,7 @@ Concrete JSON for a full taker session and the common branch scenarios. Message 
 
 Pubkeys and mints are base58. `order_id` is 64 hex characters, with an optional `0x`. Amounts are `u64` [decimal strings](../reference/ws-common.md#numbers): prices and strikes are `1e9`-scaled, `quantity` is in underlying atoms, premiums and collateral are quote atoms. Timestamps are Unix seconds unless the field name ends in `_ms`. Placeholders such as `MarketPdaBase58` stand in for real base58 values.
 
-Every frame carries all its fields. Absent facts are tagged unions (`null` only as `next_cursor` on the last page), and state-dependent shapes are tagged unions.
+Every frame carries all its fields. A value that may be absent is a nullable field, and state-dependent shapes are tagged unions.
 
 ## Complete Session (happy path, covered call)
 
@@ -39,11 +39,11 @@ Any `protocol_version` other than `1.0.0` gets an `Error` with `unsupported_prot
     "min_quote_validity_seconds": 60,
     "settlement_buffer_seconds": 50,
     "rate_limits": {
-      "connection": { "type": "bucket", "per_second": 30, "burst": 60 },
-      "wallet": { "type": "bucket", "per_second": 50, "burst": 100 },
-      "rfqs": { "type": "bucket", "per_second": 10, "burst": 20 },
-      "queries": { "type": "bucket", "per_second": 20, "burst": 40 },
-      "liquidity_provider": { "type": "not_applicable" }
+      "connection": { "per_second": 30, "burst": 60 },
+      "wallet": { "per_second": 50, "burst": 100 },
+      "rfqs": { "per_second": 10, "burst": 20 },
+      "queries": { "per_second": 20, "burst": 40 },
+      "liquidity_provider": null
     }
   }
 }
@@ -100,7 +100,7 @@ For takers `expires_at` is a number and `role` is `{ "type": "taker" }`. Persist
 
 ### 4) Snapshot (server -> client)
 
-Sent automatically after `AuthSuccess`. `markets` lists the active markets in the `MarketInfo` shape. `products` lists the pair's products that fit the market's side. A put market lists a subset of `cash_secured_put`, `put_spread` and `cash_put`; a call market lists a subset of `covered_call` and `call_spread`. `settlement` is `{ "type": "pending" }` until the market settles, then `{ "type": "fixed", "price" }`. Fetch full descriptors (step 5) before creating an RFQ.
+Sent automatically after `AuthSuccess`. `markets` lists the active markets in the `MarketInfo` shape. `shapes` lists what the pair allows on the market: `physical_single`, `collar`, and cash packages of `cash.min_legs` to `cash.max_legs` legs with every `|ratio|` at most `cash.max_ratio` (`cash` is `none` for no cash packages). `settlement` is `{ "type": "pending" }` until the market settles, then `{ "type": "fixed", "price" }`. Fetch full descriptors (step 5) before creating an RFQ.
 
 ```json
 {
@@ -108,19 +108,17 @@ Sent automatically after `AuthSuccess`. `markets` lists the active markets in th
   "data": {
     "markets": [
       {
-        "pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+        "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
         "underlying_mint": "So11111111111111111111111111111111111111112",
         "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
         "expiry_ts": 1710600000,
-        "is_put": false,
-        "products": [
-          "covered_call",
-          "call_spread"
-        ],
+        "shapes": {
+          "physical_single": true,
+          "collar": false,
+          "cash": { "type": "legs", "min_legs": 1, "max_legs": 2, "max_ratio": 1 }
+        },
         "status": "active",
-        "settlement": {
-          "type": "pending"
-        }
+        "settlement_price": null
       }
     ]
   }
@@ -136,6 +134,9 @@ Full descriptors carry `size_rule`, decimals and oracle PDAs, which you need to 
   "type": "GetMarketDescriptors",
   "data": {
     "request_id": "2c7e4a91-5d3b-4f60-9a8e-1b4c6d2f7e05",
+    "market_pda": {
+      "type": "all"
+    },
     "limit": 200,
     "cursor": {
       "type": "start"
@@ -151,20 +152,17 @@ Full descriptors carry `size_rule`, decimals and oracle PDAs, which you need to 
     "request_id": "2c7e4a91-5d3b-4f60-9a8e-1b4c6d2f7e05",
     "markets": [
       {
-        "products": [
-          "covered_call",
-          "call_spread"
-        ],
+        "shapes": {
+          "physical_single": true,
+          "collar": false,
+          "cash": { "type": "legs", "min_legs": 1, "max_legs": 2, "max_ratio": 1 }
+        },
         "market_descriptor": {
-          "chain_id": 0,
           "program_id": "33Ezs5eoa16QyPW8wifnyz2nCyMEcq2crqkVBNjnTE8U",
           "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
           "underlying_mint": "So11111111111111111111111111111111111111112",
           "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-          "expiry_ts": 1710600000,
-          "is_put": false,
-          "collateral_mint": "So11111111111111111111111111111111111111112",
-          "settlement_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+          "expiry_ts": 1710600000
         },
         "underlying_oracle_pda": "7m2mo7rVtdYwu6VnX4UMiu24we992YxKdLof75R5i7ny",
         "quote_oracle_pda": "BEKw2p8eGFfNSV7KBVCPsxdrcqgT4FrVdtHRbL3PU4z6",
@@ -188,17 +186,24 @@ Full descriptors carry `size_rule`, decimals and oracle PDAs, which you need to 
 
 ### 6) Subscribe, Reply
 
-Every field is required. `underlying_mints: []` and `quote_mints: []` mean every mint. `products` is a non-empty list of unique product names; the server does not use it to filter what a taker receives. A taker tracks position outcomes through `PositionUpdated`, which arrives on the session without a subscription. Subscribe to `chain_events` for chain-level settlement events, and optionally to `trades`, `stats` and `markets`. `rfqs` is a maker channel: a taker's own RFQ, quote and order events arrive on the session.
+Every field is required. `underlying_mints` and `quote_mints` are `{ "type": "all" }` or `{ "type": "only", "mints": [...] }`. `shapes` is required; the server does not use it to filter what a taker receives. A taker tracks position outcomes through `PositionUpdated`, which arrives on the session without a subscription. Subscribe to `chain_events` for chain-level settlement events, and optionally to `trades`, `stats` and `markets`. `rfqs` is a maker channel: a taker's own RFQ, quote and order events arrive on the session.
 
 ```json
 {
   "type": "Subscribe",
   "data": {
     "request_id": "4e9a2b17-8c6d-4f31-a5e0-7d3b1c9f2a64",
-    "channels": ["chain_events", "trades"],
-    "products": ["covered_call", "cash_secured_put", "call_spread", "put_spread", "cash_put"],
-    "underlying_mints": [],
-    "quote_mints": []
+    "channels": [
+      "chain_events",
+      "trades"
+    ],
+    "shapes": {
+      "physical_single": true,
+      "collar": false,
+      "cash": { "type": "legs", "min_legs": 1, "max_legs": 2, "max_ratio": 1 }
+    },
+    "underlying_mints": { "type": "all" },
+    "quote_mints": { "type": "all" }
   }
 }
 ```
@@ -215,7 +220,7 @@ Every field is required. `underlying_mints: []` and `quote_mints: []` mean every
 
 ### 7) RfqRequest, Reply, RfqCreated
 
-`terms` names the product and its strikes. `side` is `sell` here; `buy` buys the same terms. `quantity` is underlying atoms for every product. Here: 5 SOL, covered call, strike 136.0.
+`terms` is the package you get: here you write a covered call, `call 136 -1` physical; `+1` would buy it. `quantity` is underlying atoms for every package. Here: 5 SOL.
 
 ```json
 {
@@ -223,8 +228,16 @@ Every field is required. `underlying_mints: []` and `quote_mints: []` mean every
   "data": {
     "request_id": "7a4c4b3e-2f1d-4c55-9a51-4f0d0e2b6a42",
     "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
-    "terms": { "type": "covered_call", "strike": "136000000000" },
-    "side": "sell",
+    "terms": {
+      "settlement": "physical",
+      "legs": [
+        {
+          "kind": "call",
+          "strike": "136000000000",
+          "ratio": -1
+        }
+      ]
+    },
     "quantity": "5000000000",
     "timeout_seconds": 30
   }
@@ -241,19 +254,30 @@ Every field is required. `underlying_mints: []` and `quote_mints: []` mean every
   "data": {
     "rfq_id": "8f3e7e6a-4f5c-4b7c-9f1d-1f2a3b4c5d6e",
     "rfq_version": 1,
-    "terms": { "type": "covered_call", "strike": "136000000000" },
-    "side": "sell",
+    "terms": {
+      "settlement": "physical",
+      "legs": [
+        {
+          "kind": "call",
+          "strike": "136000000000",
+          "ratio": -1
+        }
+      ]
+    },
     "request_id": "7a4c4b3e-2f1d-4c55-9a51-4f0d0e2b6a42",
     "expires_at": 1710000030,
     "created_at": 1710000000,
-    "order_options": [
-      { "type": "covered_call", "strike": "136000000000" }
-    ]
+    "order_options": {
+      "type": "ladder",
+      "strikes": [
+        "136000000000"
+      ]
+    }
   }
 }
 ```
 
-`Reply` `accepted` comes first, then `RfqCreated`. `rfq_id` is the server's id for the RFQ; `request_id` only correlates. Resending the same `request_id` returns the same `RfqCreated`, followed by `RfqUpdate` `closed` if the RFQ already ended. `order_options` is the list of `terms` makers may quote. For a covered call or cash-secured put it is a strike ladder of the same product; here it holds one strike.
+`Reply` `accepted` comes first, then `RfqCreated`. `rfq_id` is the server's id for the RFQ; `request_id` only correlates. Resending the same `request_id` returns the same `RfqCreated`, followed by `RfqUpdate` `closed` if the RFQ already ended. `order_options` is what makers may quote. For a single physical option it is `{ "type": "ladder", "strikes" }`, a strike ladder of the same kind and side whose first strike is the requested one; here it holds one strike.
 
 ### 8) QuoteReceived (streamed, 0..N)
 
@@ -264,14 +288,22 @@ Each quote is firm and hash-bound through `order_id`. `net_price` is a display e
   "type": "QuoteReceived",
   "data": {
     "rfq_id": "8f3e7e6a-4f5c-4b7c-9f1d-1f2a3b4c5d6e",
-    "terms": { "type": "covered_call", "strike": "136000000000" },
-    "side": "sell",
+    "terms": {
+      "settlement": "physical",
+      "legs": [
+        {
+          "kind": "call",
+          "strike": "136000000000",
+          "ratio": -1
+        }
+      ]
+    },
     "maker_owner": "A87ysNWAmmqQHafLSQGbYSLhtcV3BjXctR88EWuSobGP",
-    "price": "50000000",
+    "price": "-50000000",
     "valid_until": 1710000330,
     "nonce": "42",
     "order_id": "1111111111111111111111111111111111111111111111111111111111111111",
-    "net_price": "49750000"
+    "net_price": "-49750000"
   }
 }
 ```
@@ -281,19 +313,27 @@ Each quote is firm and hash-bound through `order_id`. `net_price` is a display e
   "type": "QuoteReceived",
   "data": {
     "rfq_id": "8f3e7e6a-4f5c-4b7c-9f1d-1f2a3b4c5d6e",
-    "terms": { "type": "covered_call", "strike": "136000000000" },
-    "side": "sell",
+    "terms": {
+      "settlement": "physical",
+      "legs": [
+        {
+          "kind": "call",
+          "strike": "136000000000",
+          "ratio": -1
+        }
+      ]
+    },
     "maker_owner": "AoDXzkRcHufMfAApMTghyRq3GPsLpYFVBSCdwKVTXsZf",
-    "price": "51000000",
+    "price": "-51000000",
     "valid_until": 1710000335,
     "nonce": "7",
     "order_id": "2222222222222222222222222222222222222222222222222222222222222222",
-    "net_price": "50745000"
+    "net_price": "-50745000"
   }
 }
 ```
 
-You pick the winner by `order_id` (here maker B, the higher premium). Show `net_price`; use `price` and `order_id` for the accept.
+You pick the winner by `order_id` (here maker B: `-51000000` is the lowest price, so you receive the most). Show `net_price`; use `price` and `order_id` for the accept.
 
 ### 9) AcceptQuote, Reply, SponsoredTxToSign
 
@@ -376,7 +416,7 @@ Then one `OrderUpdate` per step of the order, ranked by `order_version`:
 
 ### 11) RfqUpdate closed (server -> client)
 
-Terminal RFQ event; it follows `OrderUpdate` `confirmed` on a fill. Drop per-RFQ state here. `winner` is always present and `{ "type": "none" }` when there is none.
+Terminal RFQ event; it follows `OrderUpdate` `confirmed` on a fill. Drop per-RFQ state here. `winner` is always present and `null` when there is none.
 
 ```json
 {
@@ -388,13 +428,9 @@ Terminal RFQ event; it follows `OrderUpdate` `confirmed` on a fill. Drop per-RFQ
       "type": "closed",
       "reason": "filled",
       "winner": {
-        "type": "winner",
         "maker_owner": "AoDXzkRcHufMfAApMTghyRq3GPsLpYFVBSCdwKVTXsZf",
         "price": "51000000",
-        "transaction": {
-          "type": "sent",
-          "signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S"
-        }
+        "transaction_signature": "ZzRPR6pWiL3B77tGitQFve4G2s431KhVgF1Z14vdHUMSqVFPuyCT2Bx4iK7ofDAj41hGHJhf9qAaYiR5qD5b25S"
       },
       "at": 1710000012
     }
@@ -404,18 +440,14 @@ Terminal RFQ event; it follows `OrderUpdate` `confirmed` on a fill. Drop per-RFQ
 
 ### 12) PositionUpdated (server -> client)
 
-After the position is projected, the session receives the full row. No subscription is needed. Apply a row only if its `revision` is newer than the stored one for that `pda`. `total_premium` is the net premium in quote atoms after the protocol fee: `5 * 0.051 USDC = 255000`, minus a 0.5% fee, gives `253725`.
+After the position is projected, the session receives the full row. No subscription is needed. Apply a row only if its `revision` is newer than the stored one for that `pda`. `side.premium_atoms` is what you received in quote atoms (negative) after the protocol fee: `5 * 0.051 USDC = 255000`, minus a 0.5% fee, gives `253725`.
 
 ```json
 {
   "type": "PositionUpdated",
   "data": {
     "position": {
-      "revision": {
-        "slot": 312456800,
-        "transaction_index": 14,
-        "instruction_index": 2
-      },
+      "revision": { "slot": 312456800, "transaction_index": 14, "instruction_index": 2 },
       "pda": "75NqraLLofiLUpNQg2wUPG6CJpxcaGEZUwuNrnAgvcTP",
       "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
       "underlying_mint": "So11111111111111111111111111111111111111112",
@@ -424,22 +456,20 @@ After the position is projected, the session receives the full row. No subscript
       "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "quote_symbol": "USDC",
       "quote_decimals": 6,
-      "terms": {
-        "type": "covered_call",
-        "strike": "136000000000"
+      "side": {
+        "terms": {
+          "settlement": "physical",
+          "legs": [{"kind": "call", "strike": "136000000000", "ratio": -1}]
+        },
+        "premium": "-51000000",
+        "premium_atoms": "-253725",
+        "collateral": { "type": "underlying", "atoms": "5000000000" }
       },
-      "side": "sell",
-      "state": "open",
+      "state": { "type": "open" },
       "quantity": "5000000000",
-      "price": "51000000",
-      "total_premium": "253725",
       "created_at": 1710000012,
       "expiry_ts": 1710600000,
-      "underlying_price": {
-        "type": "available",
-        "price": "151000000000",
-        "published_at": 1710000010
-      }
+      "underlying_price": { "price": "151000000000", "published_at": 1710000010 }
     },
     "update_type": "created"
   }
@@ -448,9 +478,9 @@ After the position is projected, the session receives the full row. No subscript
 
 ---
 
-## Spread session
+## Cash package session
 
-A put spread on a put market. The market lists `put_spread` in `products`. The strikes are multiples of the underlying's `strike_tick`. The taker sells the 130/140 put spread on 5 SOL. Width `W = 10`, collateral `C = 50 USDC`.
+A put spread on a market whose `shapes` allow two-leg cash packages. The strikes are multiples of the underlying's `strike_tick`. The taker sells the 130/140 put spread on 5 SOL, `put 130 +1, put 140 -1`: its worst case is 10 per unit, so it locks 50 USDC.
 
 ### RfqRequest
 
@@ -460,8 +490,21 @@ A put spread on a put market. The market lists `put_spread` in `products`. The s
   "data": {
     "request_id": "a1b2c3d4-0001-4a5b-8c6d-7e8f90a1b2c3",
     "market_pda": "eg6NM4W7K9YrVpaEbSozA3tkLzrXAkcCf5XUjXGn7BJ",
-    "terms": { "type": "put_spread", "lower_strike": "130000000000", "upper_strike": "140000000000" },
-    "side": "sell",
+    "terms": {
+      "settlement": "cash",
+      "legs": [
+        {
+          "kind": "put",
+          "strike": "130000000000",
+          "ratio": 1
+        },
+        {
+          "kind": "put",
+          "strike": "140000000000",
+          "ratio": -1
+        }
+      ]
+    },
     "quantity": "5000000000",
     "timeout_seconds": 30
   }
@@ -470,7 +513,7 @@ A put spread on a put market. The market lists `put_spread` in `products`. The s
 
 ### RfqCreated
 
-`order_options` holds exactly the requested pair.
+`order_options` is `{ "type": "exact" }`: makers quote exactly the requested pair.
 
 ```json
 {
@@ -478,40 +521,64 @@ A put spread on a put market. The market lists `put_spread` in `products`. The s
   "data": {
     "rfq_id": "b2c3d4e5-0002-4b6c-9d7e-8f90a1b2c3d4",
     "rfq_version": 1,
-    "terms": { "type": "put_spread", "lower_strike": "130000000000", "upper_strike": "140000000000" },
-    "side": "sell",
+    "terms": {
+      "settlement": "cash",
+      "legs": [
+        {
+          "kind": "put",
+          "strike": "130000000000",
+          "ratio": 1
+        },
+        {
+          "kind": "put",
+          "strike": "140000000000",
+          "ratio": -1
+        }
+      ]
+    },
     "request_id": "a1b2c3d4-0001-4a5b-8c6d-7e8f90a1b2c3",
     "expires_at": 1710000030,
     "created_at": 1710000000,
-    "order_options": [
-      { "type": "put_spread", "lower_strike": "130000000000", "upper_strike": "140000000000" }
-    ]
+    "order_options": { "type": "exact" }
   }
 }
 ```
 
 ### QuoteReceived
 
-The gross price `G = 1.2` is below the width `10`. At 50 bps premium and 10 bps volume the fee is `min(0.006, 0.01)`, so `net_price` is `1.194`.
+The price `-1.2` is negative: the taker receives 1.2 per unit, and the maker, who pays, holds the spread on chain. A cash package pays the volume fee, 10 bps on the 10-per-unit notional, so `net_price` is `-1.19`.
 
 ```json
 {
   "type": "QuoteReceived",
   "data": {
     "rfq_id": "b2c3d4e5-0002-4b6c-9d7e-8f90a1b2c3d4",
-    "terms": { "type": "put_spread", "lower_strike": "130000000000", "upper_strike": "140000000000" },
-    "side": "sell",
+    "terms": {
+      "settlement": "cash",
+      "legs": [
+        {
+          "kind": "put",
+          "strike": "130000000000",
+          "ratio": 1
+        },
+        {
+          "kind": "put",
+          "strike": "140000000000",
+          "ratio": -1
+        }
+      ]
+    },
     "maker_owner": "A87ysNWAmmqQHafLSQGbYSLhtcV3BjXctR88EWuSobGP",
-    "price": "1200000000",
+    "price": "-1200000000",
     "valid_until": 1710000330,
     "nonce": "11",
     "order_id": "3333333333333333333333333333333333333333333333333333333333333333",
-    "net_price": "1194000000"
+    "net_price": "-1190000000"
   }
 }
 ```
 
-Gross premium is `6000000` quote atoms. With a premium fee of 50 bps and a volume fee of 10 bps on the `50000000` exposure, the fee is `min(30000, 50000) = 30000` and the net premium is `5970000`. Read the fee bps from the quote token's `protocol_fees` in `GET /api/v1/tokens`. Accept, sign and submit as in steps 9 and 10.
+Gross premium is `6000000` quote atoms. The volume fee of 10 bps on the `50000000` notional is `50000`, so you receive `5950000`. Read the fee bps from the quote token's `protocol_fees` in `GET /api/v1/tokens`. Accept, sign and submit as in steps 9 and 10.
 
 ### Settled position
 
@@ -522,11 +589,7 @@ At settlement price `133` the intrinsic value is `7`. The maker receives `350000
   "type": "PositionUpdated",
   "data": {
     "position": {
-      "revision": {
-        "slot": 312999000,
-        "transaction_index": 3,
-        "instruction_index": 1
-      },
+      "revision": { "slot": 312999000, "transaction_index": 3, "instruction_index": 1 },
       "pda": "75NqraLLofiLUpNQg2wUPG6CJpxcaGEZUwuNrnAgvcTP",
       "market_pda": "eg6NM4W7K9YrVpaEbSozA3tkLzrXAkcCf5XUjXGn7BJ",
       "underlying_mint": "So11111111111111111111111111111111111111112",
@@ -535,27 +598,30 @@ At settlement price `133` the intrinsic value is `7`. The maker receives `350000
       "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "quote_symbol": "USDC",
       "quote_decimals": 6,
-      "terms": {
-        "type": "put_spread",
-        "lower_strike": "130000000000",
-        "upper_strike": "140000000000"
+      "side": {
+        "terms": {
+          "settlement": "cash",
+          "legs": [
+            { "kind": "put", "strike": "130000000000", "ratio": 1 },
+            { "kind": "put", "strike": "140000000000", "ratio": -1 }
+          ]
+        },
+        "premium": "-1200000000",
+        "premium_atoms": "-5950000",
+        "collateral": { "type": "quote", "atoms": "50000000" }
       },
-      "side": "sell",
-      "state": "settled",
-      "settlement": {
-        "type": "cash",
-        "settlement_price": "133000000000",
-        "holder_payoff": "35000000",
-        "writer_return": "15000000"
+      "state": {
+        "type": "settled",
+        "settlement": {
+          "type": "cash",
+          "settlement_price": "133000000000",
+          "received": { "underlying": "0", "quote": "15000000" }
+        }
       },
       "quantity": "5000000000",
-      "price": "1200000000",
-      "total_premium": "5970000",
       "created_at": 1710000012,
       "expiry_ts": 1710600000,
-      "underlying_price": {
-        "type": "unavailable"
-      }
+      "underlying_price": null
     },
     "update_type": "settled"
   }
@@ -564,7 +630,7 @@ At settlement price `133` the intrinsic value is `7`. The maker receives `350000
 
 ### Cash put
 
-A cash put carries one strike `K`. It is economically a put spread with lower strike 0 and upper strike `K`, so its width is `K`. Its wire name is `cash_put`. Only a put market whose `products` include `cash_put` accepts it.
+A cash put is a one-leg cash package of a put. Here the taker writes it, `put 136 -1` cash, and locks 136 per unit.
 
 ```json
 {
@@ -572,17 +638,25 @@ A cash put carries one strike `K`. It is economically a put spread with lower st
   "data": {
     "request_id": "c3d4e5f6-0003-4c7d-8e8f-90a1b2c3d4e5",
     "market_pda": "eg6NM4W7K9YrVpaEbSozA3tkLzrXAkcCf5XUjXGn7BJ",
-    "terms": { "type": "cash_put", "strike": "136000000000" },
-    "side": "sell",
+    "terms": {
+      "settlement": "cash",
+      "legs": [
+        {
+          "kind": "put",
+          "strike": "136000000000",
+          "ratio": -1
+        }
+      ]
+    },
     "quantity": "5000000000",
     "timeout_seconds": 30
   }
 }
 ```
 
-### Spread rejections
+### Package rejections
 
-A spread whose strikes are unordered, or whose lower strike is `0` for a call spread:
+A leg strike off the underlying's `strike_tick`:
 
 ```json
 {
@@ -594,8 +668,8 @@ A spread whose strikes are unordered, or whose lower strike is `0` for a call sp
       "error": {
         "type": "Generic",
         "data": {
-          "code": "spread_invalid_strikes",
-          "message": "spreads require ordered strikes; call lower must be positive"
+          "code": "invalid_strikes",
+          "message": "every strike must be a multiple of the strike tick 500000000"
         }
       },
       "delivery": "not_applicable"
@@ -604,7 +678,7 @@ A spread whose strikes are unordered, or whose lower strike is `0` for a call sp
 }
 ```
 
-Strikes that are not multiples of the underlying's `strike_tick` fail with `spread_tick_violation`. A product that is not enabled for the pair fails with `product_not_allowed`. A vault session without the side's delegate permission (`OPEN_AS_WRITER` to sell, `BUY_FROM_MAKERS` to buy) fails with `vault_authorization_failed`.
+A package the pair does not allow fails with `package_not_allowed`. Legs the program cannot open, such as unbounded calls or a constant payoff, fail to parse: the server answers `parse_error`. A vault session without the delegate permission for its side (`OPEN_AS_WRITER` to write, `BUY_FROM_MAKERS` to hold) fails with `vault_authorization_failed`.
 
 ---
 
@@ -641,9 +715,7 @@ A valid session returns `AuthSuccess` (as in step 3, without `AuthRequest` or si
     "state": {
       "type": "closed",
       "reason": "taker_cancelled",
-      "winner": {
-        "type": "none"
-      },
+      "winner": null,
       "at": 1710000020
     }
   }
@@ -660,7 +732,7 @@ The keeper may retry retryable submission failures within five attempts. Exhaust
   "data": {
     "order_id": "2222222222222222222222222222222222222222222222222222222222222222",
     "order_version": 3,
-    "state": { "type": "failed", "reason": "blockhash_expired_before_send" }
+    "state": { "type": "failed", "reason": { "type": "not_submitted", "message": "blockhash_expired_before_send" } }
   }
 }
 ```
@@ -682,9 +754,9 @@ Only a locally proven-unforwarded failure may reopen an eligible RFQ with `reaso
 }
 ```
 
-Refresh the reopened RFQ and select a currently available quote. Rollback discards the winning quote; do not replay its old `order_id`. `available.reason` is an enum: `signature_timeout`, `tx_failed`, `tx_build_failed`. The `failed` `reason` is a free-form diagnostic string. Show it, do not match on it, and do not re-accept.
+Refresh the reopened RFQ and select a currently available quote. Rollback discards the winning quote; do not replay its old `order_id`. `available.reason` is an enum: `signature_timeout`, `tx_failed`, `tx_build_failed`. The `failed` `reason` is `{ type, message }`: branch on `type`, show `message`, and do not re-accept.
 
-Reconcile by `order_version`: accepted is `1`, submitted `2`, failed `3`, confirmed `4`; drop an update only if its version is lower than the one you hold. `confirmed` and `failed` end the order; a transaction that still lands after `failed` shows up as a position (`PositionUpdated`), not as another `OrderUpdate`.
+Reconcile by `order_version`: accepted is `1`, submitted `2`, failed `3`, confirmed `4`; drop an update only if its version is lower than the one you hold. `confirmed` and `failed` both end the order.
 
 ### Submission failure with delivery
 
@@ -720,9 +792,7 @@ Treat the order as not executed only if every submission you made returned `not_
     "state": {
       "type": "closed",
       "reason": "expired",
-      "winner": {
-        "type": "none"
-      },
+      "winner": null,
       "at": 1710000060
     }
   }
@@ -810,20 +880,12 @@ Subscriptions and in-flight state are not replayed. Re-authenticate, resubscribe
   "type": "GetPositions",
   "data": {
     "request_id": "f1b3d5e7-9a2c-4d84-8e6a-4b6c8d0e2f59",
-    "market_pda": {
-      "type": "all"
-    },
-    "underlying_mint": {
-      "type": "all"
-    },
-    "status": [],
-    "min_expiry_ts": {
-      "type": "unbounded"
-    },
+    "market_pda": { "type": "all" },
+    "underlying_mint": { "type": "all" },
+    "status": { "type": "all" },
+    "min_expiry_ts": null,
     "limit": 50,
-    "cursor": {
-      "type": "start"
-    }
+    "cursor": { "type": "start" }
   }
 }
 ```
@@ -835,11 +897,7 @@ Subscriptions and in-flight state are not replayed. Re-authenticate, resubscribe
     "request_id": "f1b3d5e7-9a2c-4d84-8e6a-4b6c8d0e2f59",
     "positions": [
       {
-        "revision": {
-          "slot": 312456800,
-          "transaction_index": 14,
-          "instruction_index": 2
-        },
+        "revision": { "slot": 312456800, "transaction_index": 14, "instruction_index": 2 },
         "pda": "75NqraLLofiLUpNQg2wUPG6CJpxcaGEZUwuNrnAgvcTP",
         "market_pda": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
         "underlying_mint": "So11111111111111111111111111111111111111112",
@@ -848,22 +906,20 @@ Subscriptions and in-flight state are not replayed. Re-authenticate, resubscribe
         "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
         "quote_symbol": "USDC",
         "quote_decimals": 6,
-        "terms": {
-          "type": "covered_call",
-          "strike": "136000000000"
+        "side": {
+          "terms": {
+            "settlement": "physical",
+            "legs": [{"kind": "call", "strike": "136000000000", "ratio": -1}]
+          },
+          "premium": "-51000000",
+          "premium_atoms": "-253725",
+          "collateral": { "type": "underlying", "atoms": "5000000000" }
         },
-        "side": "sell",
-        "state": "open",
+        "state": { "type": "open" },
         "quantity": "5000000000",
-        "price": "51000000",
-        "total_premium": "253725",
         "created_at": 1710000012,
         "expiry_ts": 1710600000,
-        "underlying_price": {
-          "type": "available",
-          "price": "151000000000",
-          "published_at": 1710000010
-        }
+        "underlying_price": { "price": "151000000000", "published_at": 1710000010 }
       }
     ],
     "next_cursor": null

@@ -85,7 +85,7 @@ Authentication uses the same Ed25519 challenge-response as production.
 
 | Feature | Details |
 |---------|---------|
-| Markets | Created by the Acta team; SOL/USDC pairs are typical. Each market row lists the `products` it accepts, including spreads and cash puts |
+| Markets | Created by the Acta team; SOL/USDC pairs are typical. Each market row lists the `shapes` it accepts: single options, collars and cash packages |
 | Rate limits | Same as production. See [Rate limits and admission](ws-common.md#rate-limits-and-admission) |
 | Caps | Test values; may differ from production |
 | Indicative pricing | Supported |
@@ -129,7 +129,7 @@ Browsers obtain current reference prices from the selected backend through [`Get
 
 The instruction data starts with a one-byte discriminant. Integers are little-endian. The full IDL ships in `@acta-markets/ts-sdk` as `ACTA_IDL`.
 
-Install `@acta-markets/ts-sdk@0.7.0` and import the IDL from the package root:
+Install `@acta-markets/ts-sdk@0.12.0` and import the IDL from the package root:
 
 ```typescript
 import { ACTA_IDL } from "@acta-markets/ts-sdk";
@@ -155,7 +155,7 @@ Data, 9 bytes: discriminant `4`, then `amount` as `u64`. `amount` must not be `0
 
 ### `DepositFundsToPosition`
 
-Funds the settlement leg of an `open` covered call or cash-secured put; the position becomes `funded`. Spreads, cash puts and vault-held positions are rejected. The signer is the position `holder`: the maker owner of a sold position, or the buyer of a bought one. A buyer deposits strictly before `expiry_ts`; a maker has no deadline while the position is `open`.
+Funds the settlement leg of an `open` covered call or cash-secured put; the position becomes `funded`. Cash packages and vault-held positions are rejected. The signer is the position `holder`: the maker owner of a sold position, or the buyer of a bought one. A buyer deposits strictly before `expiry_ts`; a maker has no deadline while the position is `open`.
 
 Data, 1 byte: discriminant `9`. There are no arguments: the program computes the amount. A covered call takes `scaled_quote_amount(strike, quantity)` of the quote mint, and a cash-secured put takes `quantity` of the underlying mint.
 

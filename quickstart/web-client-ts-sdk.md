@@ -1,6 +1,6 @@
 # Acta Web Client SDK (TypeScript)
 
-The TS SDK wraps the taker WebSocket protocol: auth, market and position queries, RFQs for five products, and sponsored transactions.
+The TS SDK wraps the taker WebSocket protocol: auth, market and position queries, RFQs for packages of option legs, and sponsored transactions.
 
 Wire messages, errors and enums are in [`../reference/taker-api.md`](../reference/taker-api.md). SDK event callbacks mirror wire message names in lowerCamelCase. TypeScript types define the payloads.
 
@@ -10,9 +10,9 @@ Wire messages, errors and enums are in [`../reference/taker-api.md`](../referenc
 npm install @acta-markets/ts-sdk
 ```
 
-This guide covers version 0.5.2. It speaks WS protocol `1.0.0` and targets the program deployed to devnet and mainnet; both use the same program ID, and `GET /api/v1/venue` returns the authoritative `program_id`. Refer to opcodes and errors by name through the generated constants exported from `@acta-markets/ts-sdk` (`*_DISCRIMINATOR` for opcodes, `ACTA_CONTRACT_ERROR__*` for errors), not by number. The package README and changelog cover the vault builders.
+This guide covers version 0.12.0. It speaks WS protocol `1.0.0` and targets the program deployed to devnet and mainnet; both use the same program ID, and `GET /api/v1/venue` returns the authoritative `program_id`. Refer to opcodes and errors by name through the generated constants exported from `@acta-markets/ts-sdk` (`*_DISCRIMINATOR` for opcodes, `ACTA_CONTRACT_ERROR__*` for errors), not by number. The package README and changelog cover the vault builders.
 
-The wire is closed. The client does not dispatch a frame that lacks a required field or carries an unknown enum value. A message whose type the SDK does not know is reported on the `unknownMessage` event. Absent facts are tagged unions; `null` appears only as `next_cursor` on the last page. Wire addresses are validated when a frame is decoded. `server_now_at_ms` and `sent_at_ms` use milliseconds, and `expires_at` uses Unix seconds.
+The wire is closed. The client does not dispatch a frame that lacks a required field or carries an unknown enum value. A message whose type the SDK does not know is reported on the `unknownMessage` event. A value that may be absent is a nullable field. Wire addresses are validated when a frame is decoded. `server_now_at_ms` and `sent_at_ms` use milliseconds, and `expires_at` uses Unix seconds.
 
 Taker-only apps should import **`@acta-markets/ts-sdk/ws`**: client, auth, RFQ and sponsored-tx signing, without instruction builders or IDL. The SDK is built on `@solana/kit`; you do not need `@solana/web3.js`. Spread economics helpers and account reads are in `@acta-markets/ts-sdk/chain`, and public reads such as the venue are in `@acta-markets/ts-sdk/http`.
 
@@ -39,10 +39,10 @@ Other providers: `KeypairAuthProvider` (Node, CI, bots; import from `@acta-marke
 
 ### 2. Connect
 
-`onDisconnect`, `products`, `clientName` and `clientVersion` are required. The client sends them in `Hello` together with protocol version `1.0.0`.
+`onDisconnect`, `shapes`, `clientName` and `clientVersion` are required. The client sends them in `Hello` together with protocol version `1.0.0`.
 
 ```typescript
-import { ActaWsClient } from "@acta-markets/ts-sdk/ws";
+import { ActaWsClient, SHAPES_ALL } from "@acta-markets/ts-sdk/ws";
 
 // Devnet; for mainnet use "wss://beta-api.acta.markets"
 const wssEndpoint = "wss://devnet-api.acta.markets";
@@ -50,7 +50,7 @@ const ws = new ActaWsClient({
   url: wssEndpoint,
   role: "taker",
   onDisconnect: "keep_quotes",
-  products: ["covered_call", "cash_secured_put", "call_spread", "put_spread", "cash_put"],
+  shapes: SHAPES_ALL,
   clientName: "my-app",
   clientVersion: "0.1.0",
 });
@@ -62,7 +62,7 @@ ws.on("error", (e) => console.error("Error:", e));
 ```
 
 - `onDisconnect` is `"cancel_quotes"` or `"keep_quotes"`.
-- `products` is a non-empty list of the five product names. The SDK sends it in every `Subscribe`. The server uses it for maker and vault sessions and does not use it to filter what a taker receives.
+- `shapes` is `{ physical_single, collar, cash }`. `cash` is `{ type: "none" }` or `{ type: "legs", min_legs, max_legs, max_ratio }`: cash packages of `min_legs` to `max_legs` legs with every `|ratio|` at most `max_ratio` (`1 <= min_legs <= max_legs <= 4`, `1 <= max_ratio <= 4`). `SHAPES_ALL` takes everything, `SHAPES_PHYSICAL` single options only. The SDK sends it in every `Subscribe`. The server uses it for maker and vault sessions and does not use it to filter what a taker receives.
 - The client appends `/taker` to the base URL from `role`.
 
 Alternative: `ws.connectAnonymous()` and later `await ws.authenticate(authProvider)`.
@@ -106,8 +106,8 @@ ws.on("authenticated", () => ws.subscribe(["chain_events"], ALL_MINTS));
 
 // A taker's own positions arrive on the session as full rows, without a subscription.
 ws.on("positionUpdated", (position, updateType) => {
-  // position.state: "open" | "funded" | "liquidated" | "settled"
-  console.log(updateType, position.pda, position.state, position.total_premium);
+  // position.state.type: "open" | "funded" | "liquidated" | "settled" | "terminal_pending"
+  console.log(updateType, position.pda, position.state.type, position.side.premium_atoms);
 });
 
 ws.on("chainEvent", (ev) => {
@@ -116,7 +116,9 @@ ws.on("chainEvent", (ev) => {
 });
 ```
 
-The client keeps `ws.state.positions` (a `Map` keyed by position PDA). It merges `Positions` responses and `PositionUpdated` pushes and applies a row only if its `revision` is newer than the stored one, so `positionUpdated` does not fire for duplicates or old rows. `comparePositionRevision(a, b)` from `@acta-markets/ts-sdk/ws` compares two revisions `(slot, transaction_index, instruction_index)` lexicographically; use it if you read raw `Positions` pages yourself. Switching the auth provider or logging out clears the cache. Each row carries `underlying_price`: `{ type: "available", price, published_at }` with the trusted oracle price of the underlying in the quote token (`1e9`), or `{ type: "unavailable" }`. Use it with `terms`, `side` and `quantity` for the current value of a position.
+The client keeps `ws.state.positions` (a `Map` keyed by position PDA). It merges `Positions` responses and `PositionUpdated` pushes and applies a row only if its `revision` is newer than the stored one, so `positionUpdated` does not fire for duplicates or old rows. `comparePositionRevision(a, b)` from `@acta-markets/ts-sdk/ws` compares two revisions `(slot, transaction_index, instruction_index)` lexicographically; use it if you read raw `Positions` pages yourself. Switching the auth provider or logging out clears the cache. Each row carries `underlying_price`: `{ price, published_at }` with the trusted oracle price of the underlying in the quote token (`1e9`), or `null`. Use it with `side.terms` and `quantity` for the current value of a position.
+
+A row's `side` is your side of the position: `{ terms, premium, premium_atoms, collateral }`. `state` is tagged by `type`: `open`, `funded`, `liquidated { settlement_price, received }` (the writer is paid as if exercised, the holder receives nothing), `settled { settlement }` with `settlement` `physical { settlement_price, is_otm, received }`, `not_exercised`, `cash` or `collar { settlement_price, zone, received }` (`zone`: `put`, `between`, `call`), or `terminal_pending { slot, outcome }` while the server seals a settlement the chain already made; `outcome` is `physical { is_otm }`, `not_exercised` (an unfunded in-the-money buy), `cash`, `collar` or `liquidated`.
 
 Subscriptions restore on reconnect.
 
@@ -126,12 +128,12 @@ Subscriptions restore on reconnect.
 ws.on("markets", (markets) => console.log(markets));
 ws.getMarkets();
 
-// Descriptors include products, size_rule, decimals and oracle PDAs. Fetch before createRfq.
+// Descriptors include shapes, size_rule, decimals and oracle PDAs. Fetch before createRfq.
 ws.on("marketDescriptors", (descriptors) => { /* cache these */ });
 ws.getMarketDescriptors(); // tradable markets only
 ```
 
-Each market and descriptor carries `products`, the pair's products for that market's side. A put market (`is_put: true`) lists a subset of `cash_secured_put`, `put_spread` and `cash_put`. A call market lists a subset of `covered_call` and `call_spread`. `settlement` is `{ "type": "pending" }` until the market settles, then `{ "type": "fixed", "price" }`. Offer the user only products that appear in `products`.
+Each market and descriptor carries `shapes`, what the pair allows on that market: single physical options, collars, and cash packages within `cash` (`none`, or `min_legs..max_legs` legs and `max_ratio`). `settlement_price` is `null` until the market settles. Offer the user only packages that `shapesAdmit(market.shapes, terms)` accepts.
 
 To list positions, pass the full filter message. `ALL_POSITIONS` selects everything:
 
@@ -148,100 +150,91 @@ ws.getPositions(ALL_POSITIONS);
 
 **Prerequisite:** call `getMarketDescriptors()` and wait for the `marketDescriptors` event before `createRfq`. The SDK validates `quantity` against the market's `size_rule` (`min_size <= quantity <= max_size`, `(quantity - min_size) % step === 0`). Local failures throw before send. A missing server-side rule returns `missing_size_rule_for_underlying_mint`.
 
-`quantity` is always in underlying atoms, including for cash-secured puts, spreads and cash puts. Convert a quote-token budget to quote atoms (`amount * 10^quote_decimals`), then use the integer floor-and-step calculation in [Quantity and collateral by product](../reference/ws-common.md#quantity-and-collateral-by-product). Use the strike for a cash-secured put or cash put, and `upper_strike - lower_strike` for a spread. `quoteAmountToQuantity` rounds to the nearest atom and does not apply `size_rule`; its result is not a budget-safe RFQ quantity.
+`quantity` is always in underlying atoms, for every package. Convert a quote-token budget to quote atoms (`amount * 10^quote_decimals`), then use the integer floor-and-step calculation in [Quantity and collateral by product](../reference/ws-common.md#quantity-and-collateral-by-product), with the quote your side locks per unit (`previewFill` below). `quoteAmountToQuantity` rounds to the nearest atom and does not apply `size_rule`; its result is not a budget-safe RFQ quantity.
 
-`terms` is a tagged union. `side` is `"sell"` to write the product for the premium or `"buy"` to buy it, see [Buying options](#buying-options):
+`terms` is the package you get: a `settlement` and one to four legs `{ kind, strike, ratio }`, a positive `ratio` meaning you are long the leg. Build it with the constructors; each returns canonical wire `terms` and throws on a package the program would refuse:
 
 ```typescript
+import { coveredCall, buyCall, collar, putSpread, ironCondor, sell } from "@acta-markets/ts-sdk/ws";
+
 ws.on("rfqCreated", (rfq) => console.log(rfq.rfq_id, rfq.expires_at, rfq.order_options));
 
 ws.on("quoteReceived", (quote) => {
-  // quote.terms is one of rfq.order_options. price is gross; AcceptQuote uses the gross price, hash-bound via order_id.
-  // net_price is what a seller receives after the protocol fee, or the gross price a buyer pays.
-  console.log("Quote:", quote.net_price, "from", quote.maker_owner);
+  // quote.terms is one of orderPackages(rfq.order_options, rfq.terms). price is signed per package unit at 1e9:
+  // positive, you pay; negative, you receive. Lower is better. net_price is after the fee.
+  console.log("Quote:", quote.price, quote.net_price, "from", quote.maker_owner);
 });
 
 await ws.createRfq({
   market_pda: marketPdaBase58,
-  terms: { type: "covered_call", strike: "136000000000" },
-  side: "sell",
+  terms: coveredCall(136_000_000_000n), // write a call: { settlement: "physical", legs: [call 136 -1] }
   quantity: "1000000000", // 1 SOL in lamports; must satisfy size_rule
   timeout_seconds: 30,
   request_id: crypto.randomUUID(), // required; also the idempotency key
 });
 ```
 
-Other products:
+Other packages:
 
 ```typescript
-{ type: "cash_secured_put", strike: "136000000000" }
-{ type: "call_spread", lower_strike: "150000000000", upper_strike: "160000000000" }
-{ type: "put_spread", lower_strike: "130000000000", upper_strike: "140000000000" }
-{ type: "cash_put", strike: "136000000000" }
+buyCall(150_000_000_000n)                                  // buy a call
+collar(130_000_000_000n, 160_000_000_000n)                 // protect underlying you hold
+sell(collar(130_000_000_000n, 160_000_000_000n))           // reverse collar, holding quote
+sell(putSpread(130_000_000_000n, 140_000_000_000n))        // sell a put spread for credit
+sell(ironCondor(120_000_000_000n, 130_000_000_000n, 160_000_000_000n, 170_000_000_000n)) // short condor
 ```
 
-Spread and cash put strikes must be multiples of the underlying's `strike_tick` (`1e9`-scaled; read it from `TokenInfo.role`). A spread needs `lower_strike < upper_strike`, and a call spread needs `lower_strike > 0`. The market's `is_put` must match the product's side.
+Every leg strike must be a multiple of the underlying's `strike_tick` (`1e9`-scaled; read it from `TokenInfo.role`).
 
 `createRfq` takes the `RfqRequest` message and resolves with the `RfqCreated` message; `rfq_id` on it is the server's id for the RFQ, and `request_id` only correlates. It rejects with `ActaWsRequestError` on a `Reply` `error`, a timeout or a disconnect. Repeating the same `request_id` creates nothing new: the server returns the same `RfqCreated`, followed by `RfqUpdate` `closed` if the RFQ already ended. `createRfqOnce` owns the id and resends a lost reply while the RFQ could still be open. The RFQ TTL is your `timeout_seconds`, which must be within the venue range `min_rfq_timeout_seconds` .. `max_rfq_timeout_seconds` from `GET /api/v1/venue`.
 
-For spreads and cash puts, `order_options` holds exactly your `terms`.
+For a single physical option `order_options` is `{ type: "ladder", strikes }`, a strike ladder of the same kind and side whose first strike is yours; for every other package it is `{ type: "exact" }`. `orderPackages(rfq.order_options, rfq.terms)` unfolds it into the packages makers may quote.
 
-### Spread economics
+### Describing a package
 
-Spreads and cash puts are cash-settled in the quote mint. The writer posts collateral `C` and receives the net premium. At expiry the holder gets `ceil(min(intrinsic, width) * quantity)` capped at `C`, and the writer gets the rest. On a sell you are the writer; on a buy you are the holder. The `chain` entry point has the exact bigint helpers:
+`describe(terms, premium)` names a package from the side that holds `terms` and draws its P&L per unit at a fixing, premium included (`premium` positive when paid, negative when received). `previewFill` gives the program's premium split and your side's lock for a fill, with the contract's rounding, before any server call:
 
 ```typescript
-import { ActaHttpClient } from "@acta-markets/ts-sdk/http";
-import { SpreadType, spreadPremium, spreadSettlement } from "@acta-markets/ts-sdk/chain";
+import { describe, previewFill, sell, putSpread } from "@acta-markets/ts-sdk/ws";
 
-const venue = await new ActaHttpClient({ baseUrl: "https://devnet-api.acta.markets", client: { name: "my-app", version: "1.0.0" } })
-  .venue(AbortSignal.timeout(5_000));
-
-const terms = {
-  positionType: SpreadType.PutSpread,
-  lowerStrike: 130_000_000_000n,
-  upperStrike: 140_000_000_000n,
-  quantity: 5_000_000_000n,
-  quoteDecimals: 6,
-  underlyingDecimals: 9,
-};
+const terms = sell(putSpread(130_000_000_000n, 140_000_000_000n));
+const view = describe(terms, -1_200_000_000n); // received 1.2 per unit
+// view.name, view.maxProfit, view.maxLoss, view.breakevens, view.chart, view.pnl(S)
 
 // Fees belong to the quote token (`getTokens()` or `/api/v1/tokens`).
 const fees = quoteToken.protocol_fees;
 if (fees.type !== "quote") throw new Error("quote token has no fee config");
 
-// collateral, grossPremium, protocolFee, netPremium (quote atoms)
-const economics = spreadPremium(
+const preview = previewFill({
   terms,
-  BigInt(quote.price),                 // gross price, 0 < price < width
-  fees.premium_bps,
-  fees.volume_bps,
-);
-
-// At settlement price S: holderPayoff and writerReturn sum to economics.collateral
-const { holderPayoff, writerReturn } = spreadSettlement(terms, 133_000_000_000n, economics.collateral);
+  price: quote.price,              // signed string from the quote
+  quantity: 5_000_000_000n,
+  fees,
+  underlyingDecimals: 9,
+  quoteDecimals: 6,
+});
+// preview.premium { grossAtoms, feeAtoms, netAtoms }, preview.collateral { asset, atoms }
 ```
 
-`spreadPremium` throws when the price is not strictly between `0` and the width after rounding. The fee is `min(premium_fee, volume_fee)`. For a cash put, map the terms with `executionTerms(terms)` from `@acta-markets/ts-sdk/ws`, which returns a put spread with legs `(0, strike)`, and use `SpreadType.PutSpread` with `lowerStrike: 0n`.
+A single option pays `min(premium_fee, volume_fee)`; a cash package or collar pays the volume fee. A cash package goes Open -> Settled: at expiry the payoff moves between the two sides' locks, and the settled row says what your side `received`.
 
 ### Buying options
 
-With `side: "buy"` you buy the product. The maker writes it from its Maker PDA custody, so only makers subscribed to `taker_buy_rfqs` with enough custody receive the RFQ. The best buy quote is the lowest price. If no maker can receive it, the RFQ closes at once with `reason: "no_eligible_makers"`.
+A package you hold, such as `buyCall(...)` or `collar(...)`'s call side for a quote holder, is written by a maker from its Maker PDA custody or by a vault from its collateral leg; only makers with enough custody receive the RFQ. If no maker can receive it, the RFQ closes at once with `reason: "no_eligible_makers"`.
 
 ```typescript
 await ws.createRfq({
   market_pda: marketPdaBase58,
-  terms: { type: "covered_call", strike: "150000000000" },
-  side: "buy",
+  terms: buyCall(150_000_000_000n),
   quantity: "1000000000",
   timeout_seconds: 30,
   request_id: crypto.randomUUID(),
 });
 ```
 
-Accept and sign as for a sell: `verifyAndSignTakerFill` reads the side from the RFQ and refuses a fill whose side, terms or amounts differ. You pay the gross premium in the quote mint and become the position `holder`; the maker is the `writer`. Vault makers do not write buys.
+Accept and sign as for a sell: `verifyAndSignTakerFill` derives your side from the terms and the signed price and refuses a fill whose terms or amounts differ. You pay the gross premium in the quote mint and become the position `holder`; the maker is the `writer`.
 
-A bought covered call or cash-secured put is exercised by depositing the settlement amount (quote for a call, underlying for a put) strictly before `expiry_ts`. You sign and pay for this transaction yourself:
+A bought single option is exercised by depositing the settlement amount (quote for a call, underlying for a put) strictly before `expiry_ts`. You sign and pay for this transaction yourself:
 
 ```typescript
 import { fetchMarket, fetchPosition } from "@acta-markets/ts-sdk";
@@ -260,7 +253,7 @@ Until `expiry_ts` you can take the deposit back with `flows.buildWithdrawFundsIx
 
 To fund several bought positions of one wallet, `flows.buildDepositFundsBatchIxs({ programId, payer, owner, items: [{ position, market }] })` returns `transactions`, each a set of instructions for one transaction (up to nine deposits, fewer across markets), and `deposits` with each `positionPda` and `amount`. Sign the transactions together with `signAllTransactions`; each lands on its own.
 
-Without a deposit all collateral returns to the writer at expiry, also in the money; the position settles as `not_exercised`. A bought spread or cash put needs no deposit and settles in cash: `holder_payoff` is yours. While the chain has settled a position and the server has not sealed that slot, its state is `terminal_pending { slot, outcome }`; show it, but do not count it.
+Without a deposit all collateral returns to the writer at expiry, also in the money; the position settles as `not_exercised`. A cash package needs no deposit and settles in cash. A collar's call side may top up the difference to `K2` with the same deposit flow, any time before settlement, to take the underlying instead of its value. While the chain has settled a position and the server has not sealed that slot, its state is `terminal_pending { slot, outcome }`; show it, but do not count it.
 
 ### 7. Cancel RFQ
 
@@ -276,8 +269,8 @@ await ws.cancelRfq(rfqId); // resolves on Reply accepted, rejects on Reply error
 - the configured program and chain, and the market PDA;
 - the order ID recomputed from the quote, quantity and taker (it must equal `quote.order_id`);
 - the maker's Ed25519 signature over that order ID right before the open instruction;
-- the open instruction with the quoted terms, quantity, price, validity and nonce (a spread or cash put opens with the quote-mint collateral);
-- the ATA creates and, for a covered call on wSOL, a wrap of at most the collateral;
+- the open instruction with the quoted terms, quantity, price, validity and nonce (a cash package or collar opens with the legs and payer the program will store);
+- the ATA creates and, for a written call or your collar on wSOL, a wrap of at most the collateral;
 - the keeper as fee payer in slot 0, which is not the taker;
 - no other signers or instructions, and a compute budget within `bounds`.
 
@@ -286,40 +279,22 @@ A mismatch throws `VaultIntentError` and nothing is signed.
 Inputs the helper needs:
 
 - `keeper`: the canonical `GlobalConfig.hotAuthority` address. Read it once from chain.
-- `makerVault`: `await fetchMakerVault(rpc, quote.maker_owner)`, which is a decoded `Vault` when the quote's maker is a vault PDA and `null` for an ordinary maker. A vault maker needs the account; without it the fill is verified as an ordinary maker's. On a buy from a vault the helper checks `OpenPositionForVaultWriter` (or `OpenSpreadForVaultWriter`) with holder byte `1`: your wallet signs and pays from its quote ATA, and the vault delegate's Ed25519 check covers only the order id.
-- `rfq`: a `TakerFillRfq` built from the RFQ (below). Both variants need `rfq_id`, `market_descriptor` (the descriptor's `market_descriptor`), `terms`, `side`, `quantity` and `order_options`. A spread or cash put also needs `underlying_decimals` and `quote_decimals` from the descriptor, and its `order_options` must hold exactly `terms`.
+- `makerVault`: `await fetchMakerVault(rpc, quote.maker_owner)`, which is a decoded `Vault` when the quote's maker is a vault PDA and `null` for an ordinary maker. A vault maker needs the account; without it the fill is verified as an ordinary maker's. On a buy from a vault the helper checks `OpenPositionForVaultWriter` (or `OpenStructureForVaultWriter`) with holder byte `1`: your wallet signs and pays from its quote ATA, and the vault delegate's Ed25519 check covers only the order id.
+- `rfq`: a `TakerFillRfq`: `rfq_id`, `market_descriptor` (the descriptor's `market_descriptor`), `terms`, `quantity` and `order_options` from the RFQ, plus `underlying_decimals` and `quote_decimals` from the descriptor.
 - `tables`: address lookup tables, `{}` for sponsored fills.
 
-`TakerFillRfq` is a union: the physical variant (`terms` is `covered_call` or `cash_secured_put`) and the cash variant (`terms` is a spread or `cash_put`, with decimals). Build it with a function that narrows `terms`:
-
 ```typescript
-import type {
-  CashPutTerms, MarketDescriptorInfo, PhysicalOptionTerms, RfqCreatedMessage,
-  SpreadOptionTerms, TakerFillRfq,
-} from "@acta-markets/ts-sdk/ws";
+import type { MarketDescriptorInfo, RfqCreatedMessage, TakerFillRfq } from "@acta-markets/ts-sdk/ws";
 
-function fillRfq(created: RfqCreatedMessage, descriptor: MarketDescriptorInfo, quantity: number): TakerFillRfq {
-  const base = { rfq_id: created.rfq_id, market_descriptor: descriptor.market_descriptor, side: created.side, quantity };
-  const { terms } = created;
-  if (terms.type === "covered_call" || terms.type === "cash_secured_put") {
-    return {
-      ...base,
-      terms,
-      order_options: created.order_options.filter(
-        (o): o is PhysicalOptionTerms => o.type === "covered_call" || o.type === "cash_secured_put",
-      ),
-    };
-  }
-  return {
-    ...base,
-    terms,
-    order_options: created.order_options.filter(
-      (o): o is SpreadOptionTerms | CashPutTerms => o.type !== "covered_call" && o.type !== "cash_secured_put",
-    ),
-    underlying_decimals: descriptor.underlying_decimals,
-    quote_decimals: descriptor.quote_decimals,
-  };
-}
+const fillRfq = (created: RfqCreatedMessage, descriptor: MarketDescriptorInfo, quantity: string): TakerFillRfq => ({
+  rfq_id: created.rfq_id,
+  market_descriptor: descriptor.market_descriptor,
+  terms: created.terms,
+  quantity,
+  order_options: created.order_options,
+  underlying_decimals: descriptor.underlying_decimals,
+  quote_decimals: descriptor.quote_decimals,
+});
 ```
 
 ```typescript
@@ -449,12 +424,11 @@ and signs the served transaction with `verifyAndSignTakerFill`, submits it once 
 
 ```typescript
 import { fetchMakerVault } from "@acta-markets/ts-sdk/chain";
-import { TRADE_RFQ_TIMEOUTS } from "@acta-markets/ts-sdk/ws";
+import { TRADE_RFQ_TIMEOUTS, cashSecuredPut } from "@acta-markets/ts-sdk/ws";
 
 const outcome = await ws.tradeRfq({
   market, // MarketDescriptorInfo from getMarketDescriptors
-  terms: { type: "cash_secured_put", strike: "136000000000" },
-  side: "sell",
+  terms: cashSecuredPut(136_000_000_000n),
   quantity: "20000000",
   timeoutSeconds: 30,
   selection: { type: "best", settleMs: 1_500, acceptable: (q) => q.valid_until > Date.now() / 1000 + 10 },
@@ -498,6 +472,35 @@ step 10 if you need that.
 
 ---
 
+## Standing orders
+
+A standing order sells covered calls or cash-secured puts from an escrow, once a day, without a session (see [Standing orders and the accumulator](../reference/protocol-flow.md#standing-orders-and-the-accumulator)). The calls build instructions for the owner's wallet to sign; send them with your usual transaction pipeline.
+
+```ts
+import { chain } from "@acta-markets/ts-sdk";
+
+const pair = { underlyingMint, quoteMint, underlyingTokenProgram, quoteTokenProgram };
+const { order, ix } = await chain.buildCreateStandingOrderIx({
+  owner,
+  id: 1n,
+  pair,
+  terms: { rule: { kind: "wheel", putStrike: 80_000_000_000n, callStrike: 100_000_000_000n }, minAprBps: 1_500, lot: 100_000_000n },
+  operator: owner.address,
+  deposit: { underlying: 0n, quote: 160_000_000n },
+});
+
+// Deposits and withdrawals move one mint; they are refused inside the auction window.
+await chain.buildOrderTransferIx({ direction: "deposit", owner, order, mint: quoteMint, tokenProgram: quoteTokenProgram, amount: 80_000_000n });
+
+// Update replaces terms, pause flag and operator together; start from the order as it is.
+const view = await chain.fetchStandingOrderView(rpc, order, pair, { quote: 6, underlying: 8 });
+await chain.buildUpdateStandingOrderIx({ authority: owner, order, ...chain.currentUpdate(view.order), paused: true });
+
+await chain.buildCloseStandingOrderIx({ owner, order, pair });
+```
+
+`fetchStandingOrderView` returns the terms, `paused`, both escrow balances, the occupied position slots, `sale` (the side, strike and whole lots it would sell now) and `livePremium`, the net premium of its positions still on chain. `fetchAuctionWindow` reads the window; `auctionState(window, now)` says whether orders are frozen and when the next cutoff is.
+
 ## Connection management
 
 ```typescript
@@ -507,7 +510,7 @@ const ws = new ActaWsClient({
   url: wssEndpoint,
   role: "taker",
   onDisconnect: "keep_quotes",
-  products: ["covered_call", "cash_secured_put", "call_spread", "put_spread", "cash_put"],
+  shapes: SHAPES_ALL,
   clientName: "my-app",
   clientVersion: "0.1.0",
   autoReconnect: true,
@@ -549,6 +552,16 @@ ws.on("reply", ({ request_id, result }) => {
 });
 ```
 
+A frame the client drops unwritten (queued before `Welcome`, waiting for the rate limit when the socket drops, or sent to a socket that is not open) is never lost silently: its request promise rejects with `ActaWsRequestError` kind `not_sent` (action `retry`, nothing reached the server), and any other frame is emitted as `notSent`:
+
+```typescript
+ws.on("notSent", (message) => {
+  // message.type: the ClientMessage that never left; resend it if still wanted
+});
+```
+
+`CancelRfq`, `CancelQuote` and `CancelAllQuotes` skip the client's rate pacer and go out ahead of messages waiting for the rate limit.
+
 Every query has two forms. `getMarkets()`, `getPositions(args)`, `getOrderStatus(id)` and the rest return a `request_id`; match it against `msg.request_id` on the response event. The `Async` form (`getMarketsAsync()`, `getPositionsAsync(args)`, `getMyCapsAsync()`, …) returns a promise of the whole response, all pages included, and rejects with `ActaWsRequestError`.
 
 Error codes and `failed` order reasons: [taker-api.md](../reference/taker-api.md#errors). Common cases: [faq.md](../reference/faq.md).
@@ -559,13 +572,13 @@ Error codes and `failed` order reasons: [taker-api.md](../reference/taker-api.md
 
 - **Invite gating (closed mainnet).** If `requireInvite` fires, redeem before trading via `redeemInvite(rawCode)`. Claim your own code with `claimReferralCode` and inspect stats with `getMyReferralInfo`. Errors: [taker-api.md](../reference/taker-api.md#invite-error-types).
 - **Token caps.** `getTokenCaps(includeMarkets)` -> `tokenCaps` event. The flag is required and the server ignores it. The response carries `tokens`, `markets`, `quotes` and `quote_liabilities`, all always present. Schema: [taker-api.md](../reference/taker-api.md#token-caps) and [caps.md](../reference/caps.md).
-- **Earn summary.** `getEarnSummary()` -> `earnSummary` event. APR range (`apr` is `unavailable` or `available { min, max }`) and capacity per asset for landing pages.
+- **Earn summary.** `getEarnSummary()` -> `earnSummary` event. APR range (`apr` is `{ min, max }` or `null`) and capacity per asset for landing pages.
 - **Market price snapshot.** `getTokenMarketsInfo(underlyingMint)` -> `tokenMarketsInfo` returns backend `reference_price`, size rules, decimals and indicative premiums together. See [TokenMarketsInfo](../reference/taker-api.md#tokenmarketsinfo). Correlate the response with the returned request ID and the mint you requested; the response does not echo the mint. Refresh while the view is active; the Acta web app uses 30 seconds.
-- **Indicative prices.** `getIndicativePrices({ market, position_type, side })` -> `indicativePrices` event. Available for `covered_call` and `cash_secured_put`, per taker `side`: each strike's `price` is the median maker price (`{ type: "quoted", price }`, or `{ type: "none" }`), net of the protocol fee for `sell` and the gross price paid for `buy`. A spread or cash put request returns an `Error` with `spread_invalid_strikes`. Non-binding UI reference prices; the server refreshes roughly every 30s.
-- **Expiries.** `getExpiries({ underlying_mint, quote_mint, is_put })` takes `{ type: "all" }` or `{ type: "only", value }` for each filter.
+- **Indicative prices.** `getIndicativePrices({ market_pda, kind, side })` -> `indicativePrices` event. Single physical options only, `kind` `call` or `put`, per taker `side`: each strike's `price` is the median maker price (a price, or `null`), net of the protocol fee for `sell` and the gross price paid for `buy`. Non-binding UI reference prices; the server refreshes roughly every 30s.
+- **Expiries.** `getExpiries({ underlying_mint, quote_mint })` takes `{ type: "all" }` or `{ type: "only", value }` for each filter.
 - **APR inputs.** Use spot and indicative premium from the same `TokenMarketsInfo` response. Suppress the preview when the price is unavailable or the indicative `freshness` is not `fresh`. Clear cached metadata after a failed refresh or disconnect. Pyth credentials belong on the backend, not in browser code.
 - **APR and APY helper.** `computeApyFromScaledPrices({ underlyingAmount, grossPremiumPerUnit1e9, spotPrice1e9, secondsToExpiry })` from `@acta-markets/ts-sdk/ws` returns `{ premiumNotional, collateralNotional, termYield, apr, apy }`. `spotPrice1e9` is required: collateral is valued at spot for calls and puts. `computeApyFromAmounts({ underlyingAmount, premiumPerUnderlying, spotPrice, secondsToExpiry })` takes human units. For the market preview, pass the `sell` side `best_price` as `grossPremiumPerUnit1e9`: the backend already nets the protocol fee out of it. Do not subtract the fee a second time.
-- **Fill premium.** `totalPremiumQuoteAtoms(price, quantity, underlyingDecimals, quoteDecimals)` returns the gross premium in quote atoms as a `bigint`, rounded as the contract rounds it. The net premium is `total_premium` on the position row.
+- **Fill premium.** `totalPremiumQuoteAtoms(price, quantity, underlyingDecimals, quoteDecimals)` returns the gross premium in quote atoms as a `bigint`, rounded as the contract rounds it. What you paid (fee included) or received is `premium_atoms` on the position row.
 - **Nonces.** `generateNonce()` from `@acta-markets/ts-sdk/ws` returns a fresh `bigint` nonce for signed orders.
 - **Program events.** `decodeActaEventsFromLogsScoped(logs, programId)` from `@acta-markets/ts-sdk` decodes only events emitted by that program.
 - **Instruction builders.** Builders in `@acta-markets/ts-sdk/chain` that resolve a mint's token program need `tokenProgram` or `rpc`. With neither they throw.

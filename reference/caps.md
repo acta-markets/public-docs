@@ -2,9 +2,9 @@
 
 Caps enforce risk limits on quote submission. They apply at three scopes:
 
-- **Platform** — global open-interest and notional ceilings per underlying mint and per quote mint, and a liability ceiling per quote mint for cash-settled spreads.
+- **Platform** — global open-interest and notional ceilings per underlying mint and per quote mint, and a quote-liability ceiling per quote mint for cash packages and collars.
 - **Market** — open-interest ceilings per market PDA (underlying, quote, expiry and put/call), shared by all its strikes.
-- **Maker** — per-account position count, notional exposure, deposited premium balance, and spread liability per quote mint.
+- **Maker** — per-account position count, notional exposure, deposited premium balance, and quote liability per quote mint.
 
 A breach detected at quote-validation produces `QuoteUpdate` `rejected` with `reason: { "cap_exceeded": <CapError> }`. A breach predictable from the maker's current state pre-filters the RFQ before broadcast and produces `RfqSkipped` instead. `GetTokenCaps` returns platform token, market, quote-mint and quote-liability caps; `GetMyCaps` returns the maker layer. `CheckQuote` runs the quote admission checks without reserving anything.
 
@@ -18,9 +18,11 @@ Maximum open interest allowed for a given underlying mint across all markets.
 |-------|------|-------------|
 | `underlying_mint` | pubkey (base58) | Underlying token mint |
 | `symbol` | string | Human-readable symbol, e.g. `"SOL"` |
-| `current_oi` | string | Current aggregate OI (underlying atomic units) |
-| `max_oi` | string | Maximum allowed OI |
-| `utilization` | f64 | `current_oi / max_oi`; not clamped to 1.0 |
+| `used` | string | Current aggregate OI (underlying atomic units) |
+| `max` | string | The limit; `"0"` is unlimited |
+| `utilization` | f64 | `used / max`; `0.0` when unlimited |
+
+`utilization` is not clamped to 1.0.
 
 ### Market OI cap
 
@@ -31,9 +33,9 @@ expiry share that one budget**; there is no per-strike capacity.
 | Field | Type | Description |
 |-------|------|-------------|
 | `market_pda` | pubkey (base58) | Market PDA |
-| `current_oi` | string | Current market OI |
-| `max_oi` | string | Maximum allowed OI |
-| `utilization` | f64 | `current_oi / max_oi` |
+| `used` | string | Current market OI |
+| `max` | string | The limit; `"0"` is unlimited |
+| `utilization` | f64 | `used / max`; `0.0` when unlimited |
 
 ### Quote notional cap
 
@@ -43,28 +45,20 @@ Maximum notional exposure per quote mint (e.g. USDC).
 |-------|------|-------------|
 | `quote_mint` | pubkey (base58) | Quote token mint |
 | `symbol` | string | Human-readable symbol, e.g. `"USDC"` |
-| `current_notional` | string | Current notional (quote atomic units) |
-| `max_notional` | string | Maximum allowed notional |
-| `utilization` | f64 | `current_notional / max_notional` |
+| `used` | string | Current notional (quote atomic units) |
+| `max` | string | The limit; `"0"` is unlimited |
+| `utilization` | f64 | `used / max`; `0.0` when unlimited |
 
 ### Quote liability cap
 
-Maximum cash-settled liability per quote mint. The liability of a spread or cash put is its collateral `C` (`ceil(width × quantity)`), the most the position can pay out.
+Maximum quote liability per quote mint. A position's quote liability is the quote its maker locks: the maker's own worst case in a cash package, the put notional `K1 × quantity` when the maker holds a collar, and zero when the maker writes a collar (it locks the underlying) or trades a single physical option (counted by notional).
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `quote_mint` | pubkey (base58) | Quote token mint |
 | `symbol` | string | Human-readable symbol |
-| `current_liability` | string | Current liability (quote atomic units) |
-| `policy` | object | `QuoteLiabilityPolicy`, see below |
-
-`policy` is a tagged union on `type`:
-
-| `policy.type` | Fields | Meaning |
-|---------------|--------|---------|
-| `unconfigured` | — | No limit is configured for this quote mint. Liability is counted but not enforced |
-| `unlimited` | — | A limit is configured and set to unlimited (maker scope only) |
-| `limited` | `max_liability`, `headroom` | `max_liability` is the ceiling; `headroom` is `max_liability - current_liability`, floored at 0 |
+| `used` | string | Current liability (quote atomic units) |
+| `max` | string | The ceiling; `"0"` is unlimited: liability is counted but not enforced |
 
 ### Querying platform caps
 
@@ -95,16 +89,16 @@ Response `TokenCaps`:
       {
         "underlying_mint": "So11111111111111111111111111111111111111112",
         "symbol": "SOL",
-        "current_oi": "500000000000",
-        "max_oi": "1000000000000",
+        "used": "500000000000",
+        "max": "1000000000000",
         "utilization": 0.5
       }
     ],
     "markets": [
       {
         "market_pda": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
-        "current_oi": "100000000000",
-        "max_oi": "250000000000",
+        "used": "100000000000",
+        "max": "250000000000",
         "utilization": 0.4
       }
     ],
@@ -112,8 +106,8 @@ Response `TokenCaps`:
       {
         "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
         "symbol": "USDC",
-        "current_notional": "2000000000",
-        "max_notional": "10000000000",
+        "used": "2000000000",
+        "max": "10000000000",
         "utilization": 0.2
       }
     ],
@@ -121,12 +115,8 @@ Response `TokenCaps`:
       {
         "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
         "symbol": "USDC",
-        "current_liability": "50000000",
-        "policy": {
-          "type": "limited",
-          "max_liability": "100000000",
-          "headroom": "50000000"
-        }
+        "used": "50000000",
+        "max": "100000000"
       }
     ],
     "next_cursor": null
@@ -134,7 +124,7 @@ Response `TokenCaps`:
 }
 ```
 
-All four arrays are always present; an empty scope is `[]`. Missing token, market, or quote entries mean no budget is configured for that scope; the backend treats that scope as uncapped. A configured platform budget of `0` is the opposite — zero capacity, everything rejected. (Maker-level limits use the reverse convention: `0` there means unlimited.)
+All four arrays are always present; an empty scope is `[]`. A budget of `0` and a missing budget both mean unlimited and arrive as `max` `"0"`; any other value is the `max`. There is no zero-capacity setting.
 
 ## Maker caps
 
@@ -144,8 +134,8 @@ Maximum number of simultaneously open positions for your maker account.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `current` | u32 | Open positions held now |
-| `limit` | u32 | Maximum allowed positions |
+| `used` | u32 | Open positions held now |
+| `max` | u32 | The limit; `0` is unlimited |
 
 ### Notional per underlying
 
@@ -155,8 +145,8 @@ Maximum notional exposure per underlying mint for your maker account.
 |-------|------|-------------|
 | `underlying_mint` | pubkey (base58) | Underlying token mint |
 | `symbol` | string | Human-readable symbol |
-| `current` | string | Current notional exposure |
-| `limit` | string | Maximum allowed notional |
+| `used` | string | Current notional exposure |
+| `max` | string | The limit; `"0"` is unlimited |
 
 ### Balance
 
@@ -173,7 +163,7 @@ Available balance for quoting. Only the `available` portion can back new quotes.
 
 ### Maker quote liability
 
-Maximum spread liability per quote mint for your maker account. Same fields as the platform [quote liability cap](#quote-liability-cap). `unconfigured` means no limit is configured, and `unlimited` means the configured limit is `0`.
+Maximum quote liability per quote mint for your maker account. Same fields as the platform [quote liability cap](#quote-liability-cap).
 
 ### Querying maker caps
 
@@ -199,16 +189,13 @@ Response `MyCaps`:
   "type": "MyCaps",
   "data": {
     "request_id": "4bca388f-4c47-4cef-a884-210b2dbeb68d",
-    "positions": {
-      "current": 12,
-      "limit": 50
-    },
+    "positions": { "used": 12, "max": 50 },
     "notional": [
       {
         "underlying_mint": "So11111111111111111111111111111111111111112",
         "symbol": "SOL",
-        "current": "800000000000",
-        "limit": "2000000000000"
+        "used": "800000000000",
+        "max": "2000000000000"
       }
     ],
     "balances": [
@@ -225,12 +212,8 @@ Response `MyCaps`:
       {
         "quote_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
         "symbol": "USDC",
-        "current_liability": "20000000",
-        "policy": {
-          "type": "limited",
-          "max_liability": "100000000",
-          "headroom": "80000000"
-        }
+        "used": "20000000",
+        "max": "100000000"
       }
     ],
     "next_cursor": null
@@ -247,11 +230,19 @@ Response `MyCaps`:
   "type": "CheckQuote",
   "data": {
     "request_id": "b18921cd-d340-49b9-ae4b-f6110837c3d4",
-    "terms": { "type": "covered_call", "strike": "150000000000" },
-    "side": "sell",
+    "terms": {
+      "settlement": "physical",
+      "legs": [
+        {
+          "kind": "call",
+          "strike": "150000000000",
+          "ratio": -1
+        }
+      ]
+    },
     "market_pda": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
     "quantity": "1000000000",
-    "price": "5000000000"
+    "price": "-5000000000"
   }
 }
 ```
@@ -283,8 +274,8 @@ Capacity is a concurrent-risk budget, not a lifetime quota — and **a live
 quote holds capacity the moment it is accepted by the venue**, not on fill:
 
 - Submitting a quote atomically reserves the full quantity/premium against
-  every applicable dimension (platform OI, notional and spread liability, your
-  position count, your notional, committed premium and spread liability) for
+  every applicable dimension (platform OI, notional and quote liability, your
+  position count, your notional, committed premium and quote liability) for
   the quote's validity window.
 - The reservation is released when the quote is cancelled, replaced (a
   replacement only needs headroom for the delta), expires, or is rejected —
@@ -306,8 +297,8 @@ quote holds capacity the moment it is accepted by the venue**, not on fill:
 | Platform OI cap reached | `RfqSkipped` — RFQ not broadcast to you |
 | Maker position cap reached | `RfqSkipped` — RFQ pre-filtered |
 | Maker notional cap reached | `RfqSkipped` — RFQ pre-filtered (quantity known ahead) |
-| Maker balance is zero | `RfqSkipped` — RFQ pre-filtered; `maker_insufficient_balance.required` is `0` because nothing is priced yet |
-| Platform or maker spread liability cap reached | `QuoteUpdate` `rejected` with `reason: cap_exceeded` |
+| Maker has nothing spendable in the RFQ's quote mint | `RfqSkipped` — RFQ pre-filtered with `maker_balance_empty { mint }` |
+| Platform or maker quote liability cap reached | `QuoteUpdate` `rejected` with `reason: cap_exceeded` |
 | Maker balance insufficient for premium | `QuoteUpdate` `rejected` with `reason: cap_exceeded` |
 | Quote notional cap reached | `QuoteUpdate` `rejected` with `reason: cap_exceeded` |
 | Caps authority temporarily unavailable | `RfqSkipped` / `QuoteUpdate` `rejected` with `cap_detail` / `cap_exceeded` set to `caps_unavailable` — retry with backoff |
@@ -325,8 +316,7 @@ is an object with the code as its only key and the failing dimension's amounts i
 
 `caps_unavailable` has no fields and is the bare string `"caps_unavailable"`.
 
-When an RFQ is skipped you receive an `RfqSkipped` notification. It is sent before the RFQ is
-broadcast, so `maker_insufficient_balance.required` is always `0` there:
+When an RFQ is skipped you receive an `RfqSkipped` notification, sent before the RFQ is broadcast:
 
 ```json
 {
@@ -348,7 +338,7 @@ broadcast, so `maker_insufficient_balance.required` is always `0` there:
 
 ## CapError variants
 
-These variants appear in `rejected` quotes, `RfqSkipped` and `QuoteCheck` when a cap is breached. Amounts are numbers; `current` and `limit` of spread liability variants are in quote atoms.
+These variants appear in `rejected` quotes, `RfqSkipped` and `QuoteCheck` when a cap is breached. Amounts are numbers; `current` and `limit` of quote liability variants are in quote atoms.
 
 | Variant | Fields | Description |
 |---------|--------|-------------|
@@ -356,16 +346,17 @@ These variants appear in `rejected` quotes, `RfqSkipped` and `QuoteCheck` when a
 | `market_oi_cap_exceeded` | `market_pda`, `current`, `limit` | Market-specific OI limit |
 | `maker_position_cap_exceeded` | `current`, `limit` | Too many open positions |
 | `maker_notional_cap_exceeded` | `underlying_mint`, `current`, `limit` | Notional exposure limit |
-| `maker_insufficient_balance` | `available`, `required` | Not enough deposited balance. `required` is `0` in `RfqSkipped` |
-| `quote_liability_cap_exceeded` | `quote_mint`, `current`, `limit` | Platform spread liability limit for the quote mint |
+| `maker_insufficient_balance` | `available`, `required` | Not enough deposited balance for the quote |
+| `maker_balance_empty` | `mint` | Nothing spendable in the RFQ's quote mint; only in `RfqSkipped` |
+| `quote_liability_cap_exceeded` | `quote_mint`, `current`, `limit` | Platform quote liability limit for the quote mint |
 | `quote_notional_cap_exceeded` | `quote_mint`, `current`, `limit` | Quote mint notional limit |
 | `maker_quote_notional_cap_exceeded` | `quote_mint`, `current`, `limit` | Maker quote-mint premium commitment limit |
-| `maker_quote_liability_cap_exceeded` | `quote_mint`, `current`, `limit` | Maker spread liability limit for the quote mint |
+| `maker_quote_liability_cap_exceeded` | `quote_mint`, `current`, `limit` | Maker quote liability limit for the quote mint |
 | `caps_unavailable` | — | Caps authority temporarily unavailable (venue state, not your account). Retry with backoff |
 
 ## Monitoring caps
 
-`GetMyCaps` is cheap enough to poll; 60 seconds is a reasonable default. `utilization` on platform caps is `current / max` and is **not clamped**: values above `1.0` are a real over-budget state (limits can be tightened below live usage). A zero platform limit reports saturated utilization `1.0`, not spare capacity. Many makers stop submitting new quotes once utilization exceeds `0.9`, leaving headroom for in-flight quotes.
+`GetMyCaps` is cheap enough to poll; 60 seconds is a reasonable default. `utilization` on a limited platform cap is `used / max` and is **not clamped**: values above `1.0` are a real over-budget state (limits can be tightened below live usage). Many makers stop submitting new quotes once utilization exceeds `0.9`, leaving headroom for in-flight quotes.
 
 `MakerCapsUpdated` is pushed to the maker's session without a subscription when the caps projection changes for that maker. It carries `caps_snapshot` (the same `positions`, `notional`, `balances` and `quote_liabilities` as `MyCaps`) and `reason`: `lifecycle` when a settled or liquidated position released capacity, `policy` when an administrator changed a limit that applies to the maker.
 
@@ -374,7 +365,7 @@ These variants appear in `rejected` quotes, `RfqSkipped` and `QuoteCheck` when a
   "type": "MakerCapsUpdated",
   "data": {
     "caps_snapshot": {
-      "positions": { "current": 11, "limit": 50 },
+      "positions": { "used": 11, "max": 50 },
       "notional": [],
       "balances": [],
       "quote_liabilities": []

@@ -36,7 +36,7 @@ Hot wallet operations:
 - create, finalize, and close markets
 - create and close concrete oracle accounts from already-approved oracle sources
 - publish a post-expiry scalar settlement price to an oracle account. `UpdateOraclePrice` checks the live `hot_authority`, and works for the hot wallet only while no settlement attestor is configured: once `GlobalConfig.settlement_attestor` is set, direct hot publication is rejected on-chain (`SettlementAttestationRequired`) and settlement requires `UpdateOraclePriceAttested` with an Ed25519 attestation from that key — a 2-of-2 of hot key and attestor key. The cold authority retains a break-glass direct path
-- co-sign every position open (`OpenPosition`, `OpenSpread` and the vault open instructions)
+- co-sign every position open (`OpenPosition`, `OpenStructure` and the vault open instructions)
 - withdraw collected protocol fees
 
 The hot wallet cannot modify cold configuration, rotate itself, bypass maker quote signatures, or bypass taker transaction signatures.
@@ -54,7 +54,7 @@ The guardian cannot queue pending actions, rotate itself, rotate the hot wallet,
 
 ### Permissionless exits
 
-Settlement and liquidation are permissionless. Any signer may settle a position once its market is finalized. Any signer may liquidate an ITM, unfunded physical position (covered call or cash-secured put) after finalization. Call spreads, put spreads and cash puts settle in cash and have no liquidation path. Pause does not block exits.
+Settlement and liquidation are permissionless. Any signer may settle a position once its market is finalized. Any signer may liquidate an ITM, unfunded single physical option after finalization. Cash packages settle in cash and collars by `SettleCollar`; neither has a liquidation path. Pause does not block exits.
 
 ## Authority Matrix
 
@@ -89,9 +89,10 @@ Settlement and liquidation are permissionless. Any signer may settle a position 
 | Freeze vault (`FreezeVault`) | Cold or guardian | Immediate |
 | Unfreeze vault (`UnfreezeVault`) | Cold | Immediate |
 | Start vault emergency unwind (`EmergencyStartUnwind`, irreversible) | Cold | Immediate |
+| Migrate legacy accounts (`MigrateAccounts` op 62): close a retired `VaultPolicy` to cold, copy a retired `VaultDelegate`'s rights into its vault and close it to the vault's governance, extend a `PriceRoute` without its reserved tail | Cold | Immediate |
 | Withdraw protocol fees | Hot wallet | Immediate |
-| Open position (`OpenPosition` op 7, `OpenSpread` op 77; vault variants ops 41, 42, 61, 78, 79, 80) | Hot wallet + taker tx signer + maker Ed25519 quote | Immediate; rejected while paused |
-| Settle position (all products) | Permissionless | After market finalization |
+| Open position (`OpenPosition` op 7, `OpenStructure` op 77; vault variants ops 41, 42, 61, 78, 79, 80) | Hot wallet + taker tx signer + maker Ed25519 quote | Immediate; rejected while paused |
+| Settle position (every package) | Permissionless | After market finalization |
 | Liquidate position (physical only) | Permissionless | After finalization; ITM + unfunded |
 
 ## Timelock

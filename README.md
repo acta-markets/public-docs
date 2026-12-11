@@ -9,7 +9,7 @@
 
 ## Overview
 
-- [Protocol flow](reference/protocol-flow.md) — products and lifecycles, RFQ mechanics, economics and fees, funding deadline, settlement fixing, expiries, risk
+- [Protocol flow](reference/protocol-flow.md) — packages and lifecycles, RFQ mechanics, economics and fees, funding deadline, settlement fixing, expiries, risk
 
 ## Quickstart
 
@@ -25,7 +25,7 @@
 
 ## Vaults
 
-- [Vault operator guide](quickstart/vault-operator-guide.md) — roles, cycle, trading options and spreads, checked signing, funding, fallbacks
+- [Vault operator guide](quickstart/vault-operator-guide.md) — roles, cycle, trading options and packages, checked signing, funding, fallbacks
 - [Vault HTTP endpoints](reference/http-api.md#vaults) — vault, position, cycle and depositor reads
 
 ## Reference

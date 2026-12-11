@@ -2,7 +2,7 @@
 
 Acta is an RFQ options venue on Solana. Positions are fully collateralized against on-chain escrow accounts. There is no continuous margin engine, no leverage, and no early exercise.
 
-Five products trade on the venue. Covered calls and cash-secured puts settle physically. Call spreads, put spreads and cash puts settle in cash in the quote mint.
+A trade is a package of up to four option legs. A single option or a collar settles physically; any other package settles in cash in the quote mint.
 
 API payloads are in [Maker API](maker-api.md), [Taker API](taker-api.md), and [WS common conventions](ws-common.md).
 
@@ -10,35 +10,31 @@ API payloads are in [Maker API](maker-api.md), [Taker API](taker-api.md), and [W
 
 | Actor | Role | Access |
 | --- | --- | --- |
-| **Taker** | Writes the option or spread, posts collateral, opens the RFQ. | Open. Any wallet; no registration, no KYC. Only rate-limited (active RFQ count). |
-| **Maker** | Buys the option or spread, pays the premium. For physical positions, may fund the settlement leg. | Permissioned. On-chain `RegisterMaker` is admin-gated and timelocked. Subject to caps. |
+| **Taker** | Opens the RFQ for the package it gets, picks a quote and signs the open. | Open. Any wallet; no registration, no KYC. Only rate-limited (active RFQ count). |
+| **Maker** | Quotes the other side of the package at a signed price. For a physical option it holds, may fund the settlement leg. | Permissioned. On-chain `RegisterMaker` is admin-gated and timelocked. Subject to caps. |
 | **Keeper** (hot authority) | Co-signs the open instructions, calls `FinalizeMarket`, settles positions. | Protocol-operated. |
 | **Oracle setter and settlement attestor** | Compute the expiry fixing and publish it to the oracle accounts. | Protocol-operated. See [Settlement fixing](#settlement-fixing). |
-| **Liquidator** | Closes ITM physical positions the maker never funded; fronts the settlement to the taker. | Permissionless. Anyone can run it. |
+| **Liquidator** | Closes ITM single options the holder never funded; fronts the settlement to the writer. | Permissionless. Anyone can run it. |
 
-Every RFQ, quote and position carries `side`, the taker's direction. On `sell` the taker writes and the maker buys. On `buy` a wallet buys from a maker, who writes from Maker PDA custody, or from a vault, which writes from its collateral leg; the `is_taker_buy` byte in the order-id preimage is `1`. A vault also buys as taker: `RfqRequest` with `side: "buy"` from a vault session needs `BUY_FROM_MAKERS`, and the position opens with instructions 82-85.
+Every RFQ and quote carries `terms`, the package the taker gets, and quotes a signed `price` per package unit: positive, the taker pays. The program turns them into on-chain roles: the holder of the position, the writer, and who pays the premium (`is_taker_buy` and the payer byte in the order-id preimage). A single option's taker is the holder when long; a cash package's holder is the side that pays; a collar's writer is the side long the put, which holds the underlying. A taker who holds is written for by a maker from Maker PDA custody or by a vault from its collateral leg. A vault also trades as taker: a vault session needs `BUY_FROM_MAKERS` to hold and `OPEN_AS_WRITER` to write, and the position opens with instructions 82-85.
 
-On a buy the buyer pays the gross premium, and a physical option needs a deposit strictly before `expiry_ts` to exercise. With no deposit all collateral returns to the writer, also when in the money, and the position reads `not_exercised`. A bought spread or cash put takes no deposit: the maker locks the width times quantity, the buyer can lose at most the premium and receives at most the width.
+A holder of a single option pays the premium and needs a deposit strictly before `expiry_ts` to exercise. With no deposit all collateral returns to the writer, also when in the money, and the position reads `not_exercised`. A cash package takes no deposit: both sides lock their worst case at open.
 
-## Products
+## Packages
 
-`terms` is a tagged union. Each variant fixes the product and its strikes.
+`terms` is `{ settlement, legs }`, each leg `{ kind, strike, ratio }` with a signed `ratio` from the party's side. Strikes and `strike_tick` are scaled by `1e9`.
 
-| `terms.type` | Strike fields | Market side | Settlement | Taker collateral |
+| Package | Legs | Market | Settlement | Each side locks at open |
 | --- | --- | --- | --- | --- |
-| `covered_call` | `strike` | call | Physical | `quantity` underlying atoms |
-| `cash_secured_put` | `strike` | put | Physical | `floor(strike × quantity)` quote atoms |
-| `call_spread` | `lower_strike`, `upper_strike` | call | Cash, quote mint | `C = ceil(width × quantity)` quote atoms |
-| `put_spread` | `lower_strike`, `upper_strike` | put | Cash, quote mint | `C = ceil(width × quantity)` quote atoms |
-| `cash_put` | `strike` | put | Cash, quote mint | `C = ceil(strike × quantity)` quote atoms |
+| Single option | one leg, ratio `±1` | the pair's market for the expiry | Physical | writer: `quantity` underlying for a call, `floor(strike × quantity)` quote for a put; holder: nothing |
+| Collar | `put K1`, `call K2`, opposite ratios `±1`, `K1 < K2` | the pair's market for the expiry | Physical | writer (long put): `quantity` underlying; holder: `floor(K1 × quantity)` quote |
+| Cash package | one to four legs, call ratios summing to zero | the pair's market for the expiry | Cash, quote mint | each side: `ceil(worst loss × quantity)` quote |
 
-`width = upper_strike − lower_strike`. A cash put is economically a put spread with lower strike 0 and upper strike `K`. It executes on chain with those legs and keeps the wire name `cash_put`.
-
-A market is either a call market or a put market (`is_put`). Market rows list in `products` only the products of their own side: put markets list `cash_secured_put`, `put_spread`, `cash_put`; call markets list `covered_call`, `call_spread`. A market with none of the configured products is not listed. Strikes and `strike_tick` are scaled by `1e9`.
+A cash put is the one-leg cash package `put K`; a spread is two legs, a butterfly three, a condor four. One market per pair and expiry trades calls, puts, structures and collars alike. Market rows list in `shapes` what their pair allows and the market opens now; a market that opens nothing is not listed. The call and put markets from before one market per expiry open nothing: their open positions fund, settle and liquidate as before until expiry.
 
 ## Position lifecycles
 
-### Physical: covered call and cash-secured put
+### Physical: a single option
 
 The on-chain position account has two live states, `open` and `funded`. `settled` and `liquidated` are terminal outcomes; the account is closed when they happen.
 
@@ -53,22 +49,42 @@ The on-chain position account has two live states, `open` and `funded`. `settled
 
 A `funded` position cannot be liquidated. An `open` ITM position cannot be settled (`PositionNotFunded`). An OTM position cannot be liquidated (`PositionNotItm`).
 
-### Cash: call spread, put spread, cash put
+### Physical: a collar
 
-The lifecycle is `open` → `settled`. There is no `funded` state and no liquidation. `DepositFundsToPosition` and `LiquidatePosition` reject spread positions. The maker owes nothing after the premium is paid at open. `SettlePosition` is permissionless and needs only a finalized market.
+The collar opens with `OpenStructure`: the writer locks the underlying, the holder the quote at `K1`. The holder may top up the call to `K2` with `DepositFundsToPosition` (`open` → `funded`). `SettleCollar` is permissionless once the market is finalized. Below `K1` the holder takes the underlying and the writer the holder's quote; between the strikes both get their deposits back; above `K2` a funded holder buys the underlying at `K2`, and an unfunded one receives the call's value in the underlying. A collar is never liquidated. Which of the two a writer gets above `K2`, quote or kept underlying, is the holder's choice up to settlement; both are worth the same at the fixing.
 
-`PositionUpdated` rows for these products never carry `funded` or `liquidated`.
+### Cash packages
+
+The lifecycle is `open` → `settled`. There is no `funded` state and no liquidation. `DepositFundsToPosition` and `LiquidatePosition` reject cash positions. Neither side owes anything after the open. `SettlePosition` is permissionless and needs only a finalized market.
+
+`PositionUpdated` rows for cash packages never carry `funded` or `liquidated`.
+
+## Standing orders and the accumulator
+
+A standing order sells options from its owner's escrow without a session: covered calls on the underlying it holds, cash-secured puts on the quote, or both in turn.
+
+| Field | Meaning |
+| --- | --- |
+| `rule` | `accumulate`: sells puts at `put_strike`. `distribute`: sells calls at `call_strike`. `wheel`: calls while the escrow holds a lot of underlying, puts otherwise. |
+| `lot` | The unit it sells, in underlying atoms; every sale is every whole lot the escrow covers. |
+| `min_apr_bps` | The net premium floor: a position opens only if the premium after the protocol fee is at least this APR of the notional over the time to expiry. |
+| `operator` | A key that may update the terms and pause besides the owner; it cannot move funds. |
+| `paused` | A paused order is not auctioned. |
+
+The order is a program account `["order", owner, id]` with one escrow ATA per mint. The owner deposits and withdraws any time outside the auction window. Up to four positions can be live per order; a settled position frees its slot. Closing the order needs no live position and returns both escrows.
+
+Once a day the program's auction window, `[start, end)` seconds of the UTC day set by governance, freezes every order: no update, deposit, withdrawal or close. At `start` the server reads every escrow from the chain, pools the ready orders by underlying, the nearest expiry within 8 days, side and strike, and opens one RFQ per pool for the accumulator. Makers and vaults quote the whole quantity of a pool; the best quote wins halfway through the window, five minutes at most after `start`. The keeper then opens one position per order, written by the order and held by the buyer, at the quoted price; the net premium goes to the order's escrow. At expiry the position settles into the escrow like any other.
 
 ## What an RFQ does
 
 There is no order book. The taker drives a sealed auction, makers stream signed quotes, and the taker picks the winner.
 
-- The taker sends `RfqRequest` (market, `terms`, `side`, quantity, timeout). The backend broadcasts it to eligible makers.
-- Makers reply with signed `Quote`s. Each quote is a `(terms, side, price, valid_until)` against the fixed request. Makers cannot quote partial size or change the terms.
+- The taker sends `RfqRequest` (market, `terms`, quantity, timeout). The backend broadcasts it to eligible makers.
+- Makers reply with signed `Quote`s. Each quote is a `(terms, price, valid_until)` against the fixed request, with a signed `price` per package unit: positive, the taker pays; negative, the taker receives. Makers cannot quote partial size or change the terms.
 - The taker selects the winner by sending `AcceptQuote { maker, order_id }`. Whatever `order_id` the taker names wins. The server's "best price" (`is_best` / `best_price` on `QuoteUpdate` `live`) is advisory only and never selects the winner.
 - Winner-take-all: one quote is locked for the full RFQ quantity. No partial fills, no multiple winners. Every live quote reserves full capacity against caps (open interest, notional, position count) for its validity window; the reservation is released on cancel, expiry, or rejection, and converts into position exposure on fill. See [caps.md](caps.md#how-quotes-consume-capacity).
 - A maker's live quote is keyed by `(rfq_id, terms)`. A new quote with the same key replaces the previous one: the old order ends with `QuoteUpdate` `cancelled` `replaced`, then the new order gets `live`.
-- The advisory "best" ranking (used only for `is_best` / `best_price`) is: higher premium wins, ties broken by earlier `received_at`, then by smaller `order_id`.
+- The advisory "best" ranking (used only for `is_best` / `best_price`) is per strike of a ladder (one bucket for any other package): the lowest signed price wins, the same rule for buying and selling, so a credit beats a debit. Ties go to the earlier `received_at`, then the smaller `order_id`.
 
 Indicative pricing: after connecting, makers may receive `IndicativePricesRequest`, one per taker side, and reply with non-binding reference prices per strike. Takers see the median per strike while browsing, before opening an RFQ.
 
@@ -89,21 +105,21 @@ market traded
 
 ### 1. Market
 
-A market carries underlying mint, quote mint, expiry timestamp, `is_put` and the oracle accounts of both mints for that expiry. Strikes belong to orders and positions, not the market identity. Backend tradability also applies the pre-expiry cutoff, the disable state and the finalization state; market expiry alone is not an admission check. After expiry, finalization is required before any settlement or liquidation. See [Expiries and the trading cutoff](#expiries-and-the-trading-cutoff).
+A market carries underlying mint, quote mint, expiry timestamp, the position types it opens and the oracle accounts of both mints for that expiry. The hot authority sets those types at creation and can switch them until the market is finalized; an open checks them, open positions are unaffected. Strikes belong to orders and positions, not the market identity. Backend tradability also applies the pre-expiry cutoff, the disable state and the finalization state; market expiry alone is not an admission check. After expiry, finalization is required before any settlement or liquidation. See [Expiries and the trading cutoff](#expiries-and-the-trading-cutoff).
 
 ### 2. RFQ
 
-The taker sends `RfqRequest` with market, `terms`, `side` and quantity. `quantity` is always in underlying atomic units. Before broadcasting, the backend checks: market is active, taker can trade, trading is not paused, size and tick rules pass, caps do not block. A maker blocked by caps may receive `RfqSkipped` instead of `RfqBroadcast`.
+The taker sends `RfqRequest` with market, `terms` and quantity. `quantity` is always in underlying atomic units. Before broadcasting, the backend checks: market is active, taker can trade, trading is not paused, size and tick rules pass, caps do not block. A maker blocked by caps may receive `RfqSkipped` instead of `RfqBroadcast`.
 
 ### 3. Quote
 
-Makers receive `RfqBroadcast`, choose a premium, build a 32-byte `order_id`, sign it, and send `Quote`. The quoted `price` is the gross premium per 1 underlying unit, scaled by `1e9`. The `order_id` commits to market, product, strikes, quantity, gross price, validity, maker, taker, and nonce. Physical products use the 182-byte preimage; spreads and cash puts use the 190-byte preimage that also commits the upper strike. Backend checks: order-id and maker signature match, quote still valid, maker registered, maker has enough deposited quote balance for the premium, maker and platform caps pass.
+Makers receive `RfqBroadcast`, price the package, build a 32-byte `order_id`, sign it, and send `Quote`. The quoted `price` is per package unit, scaled by `1e9`, signed from the taker's side. The `order_id` commits to market, the on-chain roles and terms, quantity, `|price|`, validity, maker, taker, and nonce. A single option uses the 182-byte preimage; a cash package or collar uses the 224-byte preimage that also commits the holder's legs and the payer. Backend checks: order-id and maker signature match, quote still valid, maker registered, maker has enough deposited quote balance for the premium, maker and platform caps pass.
 
-For spreads and cash puts the gross price per unit `G` must satisfy `0 < G < width`.
+The program admits a single option at a nonzero price signed by the taker's side, a cash package when its payer pays less than the most it can gain, and a collar when a paying writer pays less than `K1`.
 
 ### 4. Accept and open
 
-The taker sends `AcceptQuote { maker, order_id }`. The backend returns a sponsored transaction; the taker signs it and returns it with `SubmitSignedSponsoredTx`. On chain, the open instruction (`OpenPosition` for physical products, `OpenSpread` for spreads and cash puts) requires the taker's signature, the maker's Ed25519 signature over `order_id` in the preceding instruction, and the keeper co-signature. It fails with `ProtocolPaused` while the protocol is paused. If the checks pass, the position opens atomically; risk transfers here (see [Risk model](#risk-model)).
+The taker sends `AcceptQuote { maker, order_id }`. The backend returns a sponsored transaction; the taker signs it and returns it with `SubmitSignedSponsoredTx`. On chain, the open instruction (`OpenPosition` for a single option, `OpenStructure` for a cash package or collar) requires the taker's signature, the maker's Ed25519 signature over `order_id` in the preceding instruction, and the keeper co-signature. It fails with `ProtocolPaused` while the protocol is paused. If the checks pass, the position opens atomically; risk transfers here (see [Risk model](#risk-model)).
 
 ## Timing and deadlines
 
@@ -141,10 +157,10 @@ New RFQs stop `pre_expiry_cutoff_seconds` before expiry. `GET /api/v1/venue` ret
 
 | Field | Meaning |
 | --- | --- |
-| `price` | Gross premium per 1 underlying unit, 1e9 scale |
-| `strike`, `lower_strike`, `upper_strike`, `strike_tick` | Quote per 1 underlying unit, 1e9 scale |
+| `price` | Signed premium per package unit, 1e9 scale, from the taker's side |
+| leg `strike`, `strike_tick` | Quote per 1 underlying unit, 1e9 scale |
 | `quantity` | Underlying atomic units |
-| `total_premium` | Net premium paid to the taker, quote atomic units |
+| `premium_atoms` | Quote atomic units the viewer paid at open, protocol fee included (positive), or received (negative) |
 
 Quote-side atomic amount, rounded down or up:
 
@@ -153,63 +169,65 @@ scaled_quote_amount(x, quantity)      = floor(x * quantity * 10^quote_decimals /
 scaled_quote_amount_ceil(x, quantity) = ceil( x * quantity * 10^quote_decimals / (PRICE_SCALE * 10^underlying_decimals))
 ```
 
-`scaled_quote_amount(price, quantity)` is the gross premium. `scaled_quote_amount(strike, quantity)` is the notional of a physical position: put collateral and call settlement amount. Spread collateral and payoff use the ceiling form.
+`scaled_quote_amount(|price|, quantity)` is the gross premium. `scaled_quote_amount(strike, quantity)` is the notional of a physical option: put collateral and call settlement amount. Cash package locks and payoffs use the ceiling form.
 
 ### Cash flow at open
 
 On a successful open:
 
-1. Maker PDA pays the net premium to the taker in the quote token.
-2. Maker PDA pays the protocol fee to the protocol fee account.
-3. Taker collateral moves into the position escrow.
+1. The payer sends the net premium to the other side in the quote token; a maker pays from its Maker PDA.
+2. The payer sends the protocol fee to the protocol fee account.
+3. Each side's collateral moves into the position escrow.
 4. Position state becomes `open`.
 
 ### Collateral
 
-| Product | Taker collateral (locked at open) | Maker settlement asset (physical, if ITM) |
+| Package | Writer collateral (locked at open) | Holder settlement asset (physical, if ITM) |
 | --- | --- | --- |
 | Covered call | `quantity` underlying atomic units | `scaled_quote_amount(strike, quantity)` quote atomic units |
 | Cash-secured put | `scaled_quote_amount(strike, quantity)` quote atomic units | `quantity` underlying atomic units |
-| Call spread, put spread | `C = scaled_quote_amount_ceil(width, quantity)` quote atomic units | None |
-| Cash put | `C = scaled_quote_amount_ceil(strike, quantity)` quote atomic units | None |
+| Cash package | each side `scaled_quote_amount_ceil(worst loss, quantity)` quote atomic units | None |
+| Collar | writer `quantity` underlying, holder `scaled_quote_amount(K1, quantity)` quote | holder's optional top-up `scaled_quote_amount(K2 - K1, quantity)` |
 
-Taker collateral is fully locked at open. For physical products the maker settlement leg is **not** locked at open: the maker pays the premium and may deposit the settlement asset later with `DepositFundsToPosition` (`open` → `funded`). Spreads and cash puts have no maker leg. The maker needs a deposited program quote balance (via `MakerDeposit`) for the premium debit; idle balance is retrieved with `MakerWithdraw`.
+Each side's collateral is fully locked at open. For a single option the holder's settlement leg is **not** locked at open: it may deposit the settlement asset later with `DepositFundsToPosition` (`open` → `funded`). Cash packages have no settlement leg. The maker needs a deposited program quote balance (via `MakerDeposit`) for the premium debit; idle balance is retrieved with `MakerWithdraw`.
 
 ### Fees
 
-The maker signs the gross price. The contract nets the fee during open:
+The maker signs the price. The contract nets the fee during open; `gross_premium` moves from the payer to the other side:
 
 ```
-gross_premium = scaled_quote_amount(price, quantity)
+gross_premium = scaled_quote_amount(|price|, quantity)
 
-price_after_premium_fee_bps =
-  price - floor(price * protocol_fee_bps_premium / 10_000)
-premium_fee =
-  gross_premium - scaled_quote_amount(price_after_premium_fee_bps, quantity)
+notional = scaled_quote_amount(strike, quantity)          (single option)
+         = writer lock + holder lock                       (cash package)
+         = scaled_quote_amount(K2, quantity)               (collar)
+volume_fee = floor(notional * protocol_fee_bps_volume / 10_000)
 
-exposure = strike          (covered call, cash-secured put, cash put)
-         = width           (call spread, put spread)
-volume_fee = floor(scaled_quote_amount(exposure, quantity) * protocol_fee_bps_volume / 10_000)
+single option:
+  price_after_premium_fee_bps = |price| - floor(|price| * protocol_fee_bps_premium / 10_000)
+  premium_fee = gross_premium - scaled_quote_amount(price_after_premium_fee_bps, quantity)
+  fee_total   = min(premium_fee, volume_fee)
+cash package, collar:
+  fee_total   = volume_fee
 
-fee_total   = min(premium_fee, volume_fee)
-net_premium = gross_premium - fee_total
+net_premium = max(gross_premium - fee_total, 0)   (what the receiver gets)
+payer_sends = net_premium + fee_total              (= max(gross_premium, fee_total))
 ```
 
-The taker receives `net_premium`; `Position.total_premium` and the wire field `total_premium` hold the same net value in quote atoms. The maker pays `gross_premium`, so its cost is `scaled_quote_amount(price, quantity)` and the fee is that cost minus `total_premium`. `protocol_fee_bps_premium` and `protocol_fee_bps_volume` are on-chain config of each quote token, set by governance (each ≤ 10000 bps), and are published as the token's `protocol_fees` by `GET /api/v1/tokens`. `net_price` in WS payloads is a display estimate only; for accounting use the formula above or `total_premium`.
+The on-chain `Position.total_premium` holds `net_premium`. The wire field `premium_atoms` is signed from the viewer's side: `payer_sends` for the side that paid, `-net_premium` for the side that received. `protocol_fee_bps_premium` and `protocol_fee_bps_volume` are on-chain config of each quote token, set by governance (each ≤ 10000 bps), and are published as the token's `protocol_fees` by `GET /api/v1/tokens`. `net_price` in WS payloads is a display estimate only; for accounting use the formula above or `premium_atoms`.
 
-### Spread payoff
+### Cash payoff
 
-For a spread or cash put with legs `(L, U)` at settlement price `S`:
+For a cash package at settlement price `S`, the holder's payoff per unit is `P(S) = Σ ratio × intrinsic(leg, S)` over the holder's legs, with `intrinsic = max(S − K, 0)` for a call and `max(K − S, 0)` for a put:
 
 ```
-call spread: intrinsic = max(S - L, 0)
-put spread:  intrinsic = max(U - S, 0)      (cash put: L = 0, U = K)
-
-holder_payoff = scaled_quote_amount_ceil(min(intrinsic, width), quantity)
-writer_return = collateral_balance - holder_payoff
+owed = scaled_quote_amount_ceil(|P(S)|, quantity)
+P(S) >= 0:  holder receives holder_lock + min(owed, writer_lock)
+P(S) <  0:  holder receives holder_lock - min(owed, holder_lock)
+writer receives the rest of the escrow
 ```
 
-`holder_payoff` is at most `C`. The writer receives the rest of the escrow, including any amount donated to it. The buyer's profit is `holder_payoff - gross_premium`, and the writer's loss is bounded by `C - net_premium`.
+Neither side can lose more than its lock plus any premium it paid.
 
 ## Settlement and payoff
 
@@ -219,7 +237,7 @@ After expiry the hot wallet publishes one scalar price per oracle account (one f
 settlement_price = floor(underlying_price * PRICE_SCALE / quote_price)
 ```
 
-`FinalizeMarket` needs both oracle prices published at or after expiry. The market stores `settlement_price`, which the market rows return as `settlement: { "type": "pending" }` until then. Settlement prices are determined as described in [Settlement fixing](#settlement-fixing).
+`FinalizeMarket` needs both oracle prices published at or after expiry. The market stores `settlement_price`, which the market rows return as `settlement_price: null` until then. Settlement prices are determined as described in [Settlement fixing](#settlement-fixing).
 
 At-the-money counts as OTM.
 
@@ -227,31 +245,30 @@ At-the-money counts as OTM.
 | --- | --- | --- |
 | Covered call | `settlement_price <= strike` | `settlement_price > strike` |
 | Cash-secured put | `settlement_price >= strike` | `settlement_price < strike` |
-| Call spread | `settlement_price <= lower_strike` (payoff 0) | `settlement_price > lower_strike` |
-| Put spread, cash put | `settlement_price >= upper_strike` (payoff 0) | `settlement_price < upper_strike` |
+| Cash package, collar | Settled by payoff, not by moneyness | |
 
 ### Physical outcomes
 
 | State | Moneyness | Token movement |
 | --- | --- | --- |
-| `open` | OTM | Taker gets collateral back. |
-| `funded` | OTM | Taker gets collateral back; maker gets the settlement deposit back. |
-| `funded` | ITM | Taker collateral goes to the maker; the maker settlement deposit goes to the taker (a swap at the strike). |
-| `open` | ITM | `SettlePosition` fails. The position must be liquidated. |
+| `open` | OTM | The writer gets its collateral back. |
+| `funded` | OTM | The writer gets its collateral back; the holder gets the settlement deposit back. |
+| `funded` | ITM | The writer's collateral goes to the holder; the holder's settlement deposit goes to the writer (a swap at the strike). |
+| `open` | ITM | A sold option: `SettlePosition` fails and the position must be liquidated. A bought option settles as `not_exercised`. |
 
 | | Covered call | Cash-secured put |
 | --- | --- | --- |
-| Taker posts (collateral) | Underlying | Quote |
-| Taker receives (premium) | Quote (net) | Quote (net) |
-| Maker pays (premium) | Quote | Quote |
-| Maker funds (settlement, if ITM) | Quote | Underlying |
-| ITM: taker receives | Quote (maker's settlement) | Underlying (maker's settlement) |
-| ITM: maker receives | Taker's underlying collateral | Taker's quote collateral |
-| OTM: each side keeps | Taker keeps collateral; maker keeps settlement deposit | Same |
+| Writer posts (collateral) | Underlying | Quote |
+| Writer receives (premium) | Quote (net) | Quote (net) |
+| Holder pays (premium) | Quote | Quote |
+| Holder funds (settlement, if ITM) | Quote | Underlying |
+| ITM: writer receives | Quote (holder's settlement) | Underlying (holder's settlement) |
+| ITM: holder receives | Writer's underlying collateral | Writer's quote collateral |
+| OTM: each side keeps | Writer keeps collateral; holder keeps settlement deposit | Same |
 
 ### Cash outcomes
 
-`SettlePosition` pays `holder_payoff` to the holder and `writer_return` to the writer, both in the quote mint, and closes the position. If one owner is on both sides, both amounts go to distinct quote accounts or one shared account. The final `state` is `settled { settlement: cash { settlement_price, holder_payoff, writer_return } }`.
+`SettlePosition` pays `holder_payoff` to the holder and `writer_return` to the writer, both in the quote mint, and closes the position. If one owner is on both sides, both amounts go to distinct quote accounts or one shared account. The final `state` is `settled { settlement: cash { settlement_price, received } }`. A collar settles with `SettleCollar` as `settled { settlement: collar { settlement_price, received } }`. `received { underlying, quote }` is what the viewer of the row received: a position row is always one side's view.
 
 ## Funding deadline (physical positions)
 
@@ -310,11 +327,11 @@ When no attestor is configured, the hot wallet publishes directly with `UpdateOr
 
 Every position is fully collateralized at open in its own escrow. There is no leverage, no maintenance margin, no mark-to-market, no margin call, and no early exercise. Positions open before expiry and resolve only after market finalization.
 
-Custody is per-position. Taker collateral and, for physical products, the maker's settlement deposit each sit in escrow accounts owned by the position PDA; the maker's premium balance sits in the maker PDA. The protocol never holds principal risk; it custodies escrow and routes settlement. The counterparty is a specific maker, not a pool or the protocol: each position names one taker and one maker.
+Custody is per-position. Both sides' collateral and, for a physical option, the holder's settlement deposit each sit in escrow accounts owned by the position PDA; a maker's premium balance and custody sit in the maker PDA. The protocol never holds principal risk; it custodies escrow and routes settlement. The counterparty is a specific maker, not a pool or the protocol: each position names one taker and one maker.
 
-Spreads and cash puts carry no counterparty risk after open. The maker's entire exposure is the premium it paid, and the payoff is paid out of the taker's escrow at settlement.
+Cash packages carry no counterparty risk after open: each side's worst case is in escrow, and the payoff moves between the two locks at settlement.
 
-For physical products, taker collateral is locked at open. An ITM payout requires the maker to fund settlement or a liquidator to supply the settlement asset. The contract provides both paths; it does not guarantee when a willing, funded liquidator will execute the latter. If the option expires ITM and the maker never funded, the position stays `open` after finalization; a liquidator pays the taker the settlement asset, takes the taker's collateral, and closes the position as `liquidated`. The contract creates no additional claim against the maker for an unfunded settlement leg.
+For a single option, the writer's collateral is locked at open. An ITM payout requires the holder to fund settlement or a liquidator to supply the settlement asset. The contract provides both paths; it does not guarantee when a willing, funded liquidator will execute the latter. If a sold option expires ITM and its holder never funded, the position stays `open` after finalization; a liquidator pays the writer the settlement asset, takes the writer's collateral, and closes the position as `liquidated`. A bought option left unfunded settles as `not_exercised`. The contract creates no additional claim against a holder for an unfunded settlement leg.
 
 Liquidation is post-finalization only: an ITM, unfunded physical position, not a price-threshold or maintenance call. It is permissionless but not automatic. The taker is paid when the liquidation transaction lands.
 
