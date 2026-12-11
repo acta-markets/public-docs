@@ -26,7 +26,12 @@ The first message from the client is `Hello`. All four fields are required.
 - `on_disconnect` sets what happens to this connection's quotes when it ends. With `cancel_quotes`, the engine cancels the session's active and retained non-winning quotes. With `keep_quotes`, resting quotes stay live while the maker is offline. Selected and executing orders survive both.
 - There is no feature negotiation. Every order ends with exactly one terminal event.
 
-The server responds with `Welcome` (`server_now_at_ms` is for clock sync), then `AuthRequest` with a challenge string. Validate the entire [canonical auth challenge](../reference/ws-common.md#what-to-sign) before invoking your signer. Then sign its original UTF-8 bytes with `quote_signing`, base58-encode the signature, and reply with `AuthChallenge`:
+The server sends `Welcome`, then `AuthRequest` with a challenge string. `server_now_at_ms` in `Welcome` is for clock sync. To authenticate:
+
+1. Validate the full [canonical auth challenge](../reference/ws-common.md#what-to-sign). Do this before you call your signer.
+2. Sign the original UTF-8 bytes of the challenge with the `quote_signing` key.
+3. Encode the signature in base58.
+4. Send `AuthChallenge`:
 
 ```json
 {
@@ -39,11 +44,11 @@ The server responds with `Welcome` (`server_now_at_ms` is for clock sync), then 
 }
 ```
 
-`pubkey` is the `maker_owner` wallet registered on-chain, not the `quote_signing` key. The server looks up the registered signing key from `maker_owner` and verifies against it. Auth must finish within 15 seconds of the challenge; the default limit allows three failed attempts and closes the connection on the fourth.
+`pubkey` is the `maker_owner` wallet registered on-chain, not the `quote_signing` key. The server looks up the registered signing key from `maker_owner` and verifies against it. Auth must finish in 15 seconds or less after the challenge. With the default limit, the server accepts three failed attempts. On the fourth failed attempt, the server closes the connection.
 
 ## Subscription
 
-A resumed maker auth session restores server-side routing and mint scope. After fresh auth, establish subscriptions again. `Subscribe` replaces both the product selection and the mint lists on either path, so send it after every connect.
+A resumed maker auth session restores server-side routing and mint scope. After a fresh auth, you must set up the subscriptions again. In both cases, `Subscribe` replaces the product selection and both mint lists. Send `Subscribe` after every connect.
 
 ```json
 {
@@ -90,12 +95,21 @@ Details: [Packages and terms](../reference/maker-api.md#packages-and-terms).
 
 Units: `rfq.quantity` (and `size_rule`, the `filled` `quantity`) is in underlying atoms; strikes and `price` are 1e9-scaled per underlying token, independent of decimals. Decimals are not in `RfqBroadcast`: read `underlying_decimals` and `quote_decimals` from `GetMarketDescriptors` (or each mint's `decimals` from `GetTokens`) and cache them by `market_descriptor.market_pda`. The SDKs keep that cache for you: Rust `client.bind_rfq(rfq).await`, TS `ActaWsClient.signQuoteFromRfq`. The gross premium (before protocol fees) in quote atoms is `floor(price * quantity * 10^quote_decimals / (1e9 * 10^underlying_decimals))`, the contract's rounding.
 
-On `RfqBroadcast`, first verify the [market PDA and terms](../reference/maker-api.md#quote-flow) against your configured Acta program. The program ID is the same on devnet and mainnet; `GET /api/v1/venue` returns it as `program_id`. Then choose the terms to quote:
+At startup, read `min_quote_validity_seconds` from `GET /api/v1/venue`. Do not hardcode it. Check your preimage builder against the [test vectors](../reference/maker-api.md#test-vectors).
 
-- A single physical option: `order_options` is `{ "type": "ladder", "strikes" }`. Quote `rfq.terms`, or the same kind and side at any of `strikes`; `strikes[0]` is the requested strike.
-- Every other package: `order_options` is `{ "type": "exact" }`. Quote exactly `rfq.terms`.
+When you receive `RfqBroadcast`, do these steps:
 
-Price it as Σ ratio × leg price plus your edge. `price` is per package unit and signed from the taker's side: positive, the taker pays you; negative, you pay the taker. Do not flip the sign for the side. Set `now + min_quote_validity_seconds <= valid_until <= market_descriptor.expiry_ts` (read `min_quote_validity_seconds` from `GET /api/v1/venue` at startup; do not hardcode it) and keep `valid_until − settlement_buffer_seconds` after now: that is the selection cutoff, while a selected quote binds you until `valid_until` ([Quote validity window](../reference/maker-api.md#quote-validity-window)). Build the [order preimage](../reference/maker-api.md#order-id-preimage): 182 bytes for a single physical option, 224 bytes for a cash package or collar. Its `chain_id` is the constant `0`; the market descriptor carries none. Its `maker` field is the `maker_owner` pubkey. Check your builder against the [test vectors](../reference/maker-api.md#test-vectors). Hash it to `order_id`, sign the 32-byte hash with `quote_signing`, and send `Quote`:
+1. Verify the [market PDA and terms](../reference/maker-api.md#quote-flow) against your configured Acta program. The program ID is the same on devnet and mainnet. `GET /api/v1/venue` returns it as `program_id`.
+2. Choose the terms to quote:
+   - A single physical option: `order_options` is `{ "type": "ladder", "strikes" }`. Quote `rfq.terms`, or the same kind and side at any of `strikes`. `strikes[0]` is the requested strike.
+   - Every other package: `order_options` is `{ "type": "exact" }`. Quote exactly `rfq.terms`.
+3. Set `price` to Σ ratio × leg price plus your edge. `price` is per package unit and signed from the taker's side: positive, the taker pays you; negative, you pay the taker. Do not flip the sign for the side.
+4. Set `valid_until` so that `now + min_quote_validity_seconds <= valid_until <= market_descriptor.expiry_ts`.
+5. Make sure that `valid_until − settlement_buffer_seconds` is after now. That time is the selection cutoff. A selected quote binds you until `valid_until` ([Quote validity window](../reference/maker-api.md#quote-validity-window)).
+6. Build the [order preimage](../reference/maker-api.md#order-id-preimage): 182 bytes for a single physical option, 224 bytes for a cash package or collar. Set its `chain_id` to the constant `0`. The market descriptor has no chain ID. Set its `maker` field to the `maker_owner` pubkey.
+7. Hash the preimage to get `order_id`.
+8. Sign the 32-byte hash with the `quote_signing` key.
+9. Send `Quote`:
 
 ```json
 {
@@ -156,9 +170,9 @@ The program opens a cash package only when its payer, the side the sign of `pric
 
 A single option pays `min(premium fee, volume fee)`; a cash package or collar pays the volume fee. Each quote token publishes its fees as `protocol_fees` (`premium_bps`, `volume_bps`) on `GET /api/v1/tokens`. The formulas are under [Collateral, fees and settlement](../reference/maker-api.md#collateral-fees-and-settlement). What a fill paid or received, fee included, is `premium_atoms` on its position row.
 
-When an RFQ permits several strikes, each strike requires a distinct quote. Prefer `BatchQuotes` for several strikes or RFQs: one frame instead of one message per quote; each quote still gets its own `QuoteUpdate`. Each quote requires its own `order_id` and `nonce`. A new quote on the same `(rfq_id, terms)` replaces the prior quote for that pair; the prior order ends with `cancelled` `replaced`.
+If an RFQ permits several strikes, send one quote for each strike. When you quote several strikes or RFQs, prefer `BatchQuotes`. It sends one frame instead of one message per quote. Each quote still gets its own `QuoteUpdate`. Each quote must have its own `order_id` and `nonce`. A new quote on the same `(rfq_id, terms)` replaces the earlier quote for that pair. The earlier order ends with `cancelled` `replaced`.
 
-Use `ReplaceQuote` for repricing: the swap is atomic and single-RTT. `CancelQuote` followed by `Quote` introduces a gap in the book during the cancellation window and incurs an additional round-trip.
+To change the price of a quote, use `ReplaceQuote`. The swap is atomic and takes one round-trip. If you send `CancelQuote` and then `Quote`, the book has a gap during the cancel, and you use one more round-trip.
 
 `is_taker_buy` in the order-id preimage is `1` when the taker holds the position on chain. The SDKs derive it, the holder's legs and the payer from `terms` and the signed `price`; a hand-built preimage must do the same, see [Order id preimage](../reference/maker-api.md#order-id-preimage).
 
@@ -185,7 +199,10 @@ await ws.cancelAllQuotes({ type: "all" });     // before closing
 
 `cancelQuote` and `cancelAllQuotes` return promises settled by the `Reply`, skip the client's rate pacer and go out ahead of quotes waiting for the rate limit; the waiting quotes they cover are dropped and emitted as `notSent`. A cancel rejects with `QuoteLocked` only when your own quote won the RFQ.
 
-A `rejected` quote carries `reason` and a `message`. Fix the cause before retrying; the same payload will fail again. Two reasons are not about the payload: `rate_limited` (the connection's `liquidity_provider` bucket is empty; back off and re-sign with a fresh nonce) and `trading_paused` (the venue is paused; wait for it to resume).
+A `rejected` quote carries `reason` and a `message`. Fix the cause before you retry. If you send the same payload, it fails again. Two reasons are not about the payload:
+
+- `rate_limited`: the connection's `liquidity_provider` bucket is empty. Back off, then sign again with a fresh nonce.
+- `trading_paused`: the venue is paused. Wait until it resumes.
 
 ## Lifecycle events
 
@@ -202,7 +219,13 @@ Every change to one of your quotes is one `QuoteUpdate` keyed by `order_id`.
 | `released` | Terminal. Selected, but the trade did not happen; the RFQ reopens with `RfqUpdate` `available`. |
 | `lost` | Terminal. The RFQ closed without filling this quote. |
 
-Every order ends exactly once, with a terminal `QuoteUpdate`; a cancel, your own (`requested`), a replace (`replaced`) or the server's (`risk_check`, `maker_disconnected`), is `cancelled`. `RfqUpdate` (`locked`, `available`, `closed`) tracks the RFQ itself and never ends an order. A `rejected` for an order you already saw `live` or `selected` is ignored; that order keeps its state. `rfq_version` grows on every change to an RFQ's book; keep the highest one you have seen per RFQ and drop only lower versions. One change can send several messages at the same version, so apply equal ones.
+Every order ends exactly once, with a terminal `QuoteUpdate`. Every cancel ends the order with `cancelled`: your own cancel (`requested`), a replace (`replaced`) or a server cancel (`risk_check`, `maker_disconnected`). `RfqUpdate` (`locked`, `available`, `closed`) tracks the RFQ itself and never ends an order. Ignore a `rejected` for an order that you already saw `live` or `selected`. That order keeps its state.
+
+To process `rfq_version`:
+
+1. Keep the highest `rfq_version` that you saw for each RFQ. The version increases on every change to the RFQ's book.
+2. Drop a message only if its version is lower.
+3. Apply a message with an equal version. One change can send several messages at the same version.
 
 Book money from the position row, not from the fill. `PositionUpdated` carries the full row with `side.premium_atoms`: the quote atoms you paid at open, protocol fee included (positive), or received after the fee (negative). Each row has a `revision`; apply a row only if its revision is newer than the stored one for the same `pda`. Position `state` is an object tagged by `type`: `open`, `funded`, `liquidated` (with `settlement_price` and `received`), `settled` (with `settlement`: `physical`, `not_exercised`, `cash`, or `collar` with its `zone`) or `terminal_pending` (with `slot` and `outcome`, display only).
 
@@ -240,7 +263,11 @@ When indicative pricing is enabled on the server, a connected `/maker` session s
 
 With `on_disconnect: "cancel_quotes"`, the engine removes the connection's active and retained non-winning quotes on disconnect; selected/executing obligations survive. With `keep_quotes`, resting quotes can remain fillable while offline. Resume restores server subscriptions; fresh auth requires restoring them. The server does not replay events missed during the disconnect window. Events already in flight can arrive again after recovery, so process lifecycle events idempotently by `order_id`.
 
-A graceful server stop first drains, then closes every RFQ whose order has not reached the keeper with `RfqUpdate` `closed` (`reason: "server_shutdown"`); your orders on it end with `lost`. An order already forwarded for execution is not closed and can still land on chain. After a crash nothing is closed: the engine starts empty and no RFQ, resting quote or selection survives. In both cases treat the restart as a disconnect: reconnect, run the recovery below, and let step 5 settle every order you had selected before counting its collateral free.
+A graceful server stop first drains, then closes every RFQ whose order has not reached the keeper with `RfqUpdate` `closed` (`reason: "server_shutdown"`); your orders on it end with `lost`. An order already forwarded for execution is not closed and can still land on chain. After a crash nothing is closed: the engine starts empty and no RFQ, resting quote or selection survives. In both cases, treat the restart as a disconnect:
+
+- Reconnect.
+- Do the recovery steps below.
+- Do not count the collateral of a selected order as free until step 5 resolves that order.
 
 Recover in this order after reauthentication. Use `/maker/data` for the data reads and `/maker` for the quote plane.
 
@@ -307,11 +334,15 @@ Recover in this order after reauthentication. Use `/maker/data` for the data rea
 }
 ```
 
-**3. Position book.** Apply position revisions and complete the open/funded reads before trading. Historical positions are an explicit read.
+**3. Position book.** Apply position revisions. Complete the reads of open and funded positions before you trade. Historical positions need an explicit read.
 
 **4. Money.** Book premium from `premium_atoms` on the position rows: what you paid, fee included, or received.
 
-**5. Unfinished orders.** For each local order that has no terminal outcome and is not in the Live set, send `GetOrderStatus` and wait for the response before the next one. Stop at the first rejection (`Reply` `error`), fix the cause, and resume from that order.
+**5. Unfinished orders.** Do these steps for each local order that has no terminal outcome and is not in the Live set:
+
+- Send `GetOrderStatus`.
+- Wait for the response before you send the next request.
+- If the server rejects the request (`Reply` `error`), stop. Fix the cause, then continue from that order.
 
 ```json
 { "type": "GetOrderStatus", "data": { "request_id": "a1b2c3d4-0000-4000-8000-000000000021", "order_id": "9d1c2a6a0c2f5e7d9b4d8d8f2a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a" } }
@@ -319,7 +350,7 @@ Recover in this order after reauthentication. Use `/maker/data` for the data rea
 
 `state` is `pending`, `confirmed` with `position_pda`, `expired`, or `unknown`. `expired` proves the order never executed and never can; drop it. An empty Live response, a timeout and `unknown` do not prove that an order did not execute. Keep it as an obligation.
 
-**6. Quote again.** Do not replay pre-disconnect quotes. Sign new ones with a fresh `valid_until`, `nonce` and `order_id`.
+**6. Quote again.** Do not send the quotes from before the disconnect again. Sign new quotes with a fresh `valid_until`, `nonce` and `order_id`.
 
 ### Paging
 
@@ -345,8 +376,8 @@ See [common paging](../reference/ws-common.md#paging). History reads run newest 
 
 `{ "type": "all" }` matches every status, market or mint. `GetMyQuotes` with `scope: { "type": "live" }` uses the same paging contract; never substitute History for recovery. See [`../reference/maker-api.md`](../reference/maker-api.md#filters-and-pages).
 
-If many maker workers can reconnect at once, add a small random delay before expensive recovery
-reads so they do not all hit the data plane in the same second.
+If many maker workers can reconnect at the same time, add a small random delay before the expensive
+recovery reads. Then the workers do not all send reads to the data plane in the same second.
 
 ## Discovery
 
@@ -429,6 +460,6 @@ Discovery returns tradable markets only (non-finalized, non-disabled, before the
 | Rate limits | [Rate limits and admission](../reference/ws-common.md#rate-limits-and-admission). Once authenticated, an exhausted budget rejects the message (`RateLimited` with `retry_after_ms`, or a `rate_limited` quote) and the connection stays open; only the pre-authentication connection budget closes it with `4003`. Cancels have their own budget, so a kill switch is never refused for load. A full inbound queue rejects the message instead of closing the socket. |
 | Message size | `32 KiB` inbound WS message limit. |
 | Batch quotes | Prefer one `BatchQuotes` over many single `Quote` messages. |
-| Stopping | Connect with `on_disconnect: "cancel_quotes"` and send `CancelAllQuotes` `{ "type": "all" }` before closing, so a crash or a stop leaves no resting quotes. A `QuoteLocked` reply means your own quote won the RFQ: it is an obligation until `filled` or `released`; reconcile it. |
+| Stopping | Connect with `on_disconnect: "cancel_quotes"`. Before you close, send `CancelAllQuotes` `{ "type": "all" }`. With these two steps, a crash or a stop leaves no resting quotes. A `QuoteLocked` reply means that your own quote won the RFQ. That quote is an obligation until `filled` or `released`. Reconcile it. |
 
-The server sends WebSocket protocol pings every 30 seconds and closes idle connections after 90 seconds. WebSocket libraries that do not answer protocol pings will disconnect. If a correct client still drops, check proxies or firewalls that close idle TCP connections.
+The server sends WebSocket protocol pings every 30 seconds and closes idle connections after 90 seconds. WebSocket libraries that do not answer protocol pings will disconnect. If a correct client still disconnects, check for proxies or firewalls that close idle TCP connections.

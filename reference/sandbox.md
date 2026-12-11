@@ -10,7 +10,7 @@
 | HTTP API | `https://devnet-api.acta.markets` | `https://beta-api.acta.markets` |
 | Solana cluster | Devnet (`https://api.devnet.solana.com`) | Mainnet-beta (`https://api.mainnet-beta.solana.com`) |
 
-Both environments use the same message envelope and encodings. See [WS common conventions](ws-common.md). The getting-started walkthrough below uses **Devnet** (free test tokens); Mainnet uses real SOL/USDC and live markets — the registration flow and protocol are identical, see [Differences from production](#differences-from-production).
+Both environments use the same message envelope and encodings. See [WS common conventions](ws-common.md). The getting-started steps below use **Devnet**, which has free test tokens. Mainnet uses real SOL/USDC and live markets. The registration flow and the protocol are the same in both environments. See [Differences from production](#differences-from-production).
 
 ## Getting started
 
@@ -26,28 +26,31 @@ solana-keygen new -o maker-owner.json
 solana-keygen new -o quote-signing.json
 ```
 
-`quote_signing` can be the same key as `maker_owner`, but use a separate key for production-like testing.
+`quote_signing` can be the same key as `maker_owner`. For production-like testing, use a separate key.
 
 ### 2. Request maker registration
 
-Maker registration is admin-gated. Contact the Acta team with:
+Maker registration is admin-gated. Send these values to the Acta team:
 
 - `maker_owner` pubkey (base58)
 - `quote_signing` pubkey (base58)
 
-The Acta admin executes the `RegisterMaker` on-chain instruction, which creates a maker PDA.
+An Acta admin then executes the `RegisterMaker` on-chain instruction. This instruction creates a maker PDA.
 
 ### 3. Get test tokens
 
-You need devnet SOL (for tx fees) and devnet USDC (for premium/collateral).
+You need devnet SOL for transaction fees and devnet USDC for premium and collateral.
 
 **Devnet SOL:**
 
-Get free devnet SOL from the Solana faucet: https://faucet.solana.com/
+1. Open the Solana faucet: https://faucet.solana.com/
+2. Select Devnet.
+3. Paste your wallet address.
+4. Request an airdrop.
 
-Select Devnet, paste your wallet address, request an airdrop. Fund both `maker_owner` and `quote_signing` wallets if they are separate.
+If `maker_owner` and `quote_signing` are separate wallets, fund both wallets.
 
-Or via CLI:
+You can also use the CLI:
 
 ```bash
 solana airdrop 2 --url devnet
@@ -55,24 +58,26 @@ solana airdrop 2 --url devnet
 
 **Devnet USDC:**
 
-Get USDC-Dev tokens from the SPL Token Faucet: https://spl-token-faucet.com/?token-name=USDC-Dev
-
-Connect your wallet, select USDC-Dev, and mint tokens to your address.
+1. Open the SPL Token Faucet: https://spl-token-faucet.com/?token-name=USDC-Dev
+2. Connect your wallet.
+3. Select USDC-Dev.
+4. Mint tokens to your address.
 
 These are devnet tokens with no real value.
 
-If you have trouble claiming tokens, contact the Acta team.
+If you cannot claim tokens, contact the Acta team.
 
 ### 4. Deposit premium
 
-Deposit quote token (devnet USDC) into the maker PDA via the `MakerDeposit` on-chain instruction.
-
-- The `maker_owner` wallet signs this transaction.
-- `maker_owner` needs an associated token account (ATA) for the quote mint, and so does the maker PDA.
+1. Make sure that `maker_owner` has an associated token account (ATA) for the quote mint.
+2. Make sure that the maker PDA has an ATA for the quote mint.
+3. Send the `MakerDeposit` on-chain instruction. It moves the quote token (devnet USDC) into the maker PDA. The `maker_owner` wallet signs this transaction.
 
 The layout is under [On-chain maker instructions](#on-chain-maker-instructions).
 
 ### 5. Connect
+
+Connect to these endpoints:
 
 ```
 wss://devnet-api.acta.markets/maker
@@ -177,7 +182,7 @@ Returns the deposit of a `funded` covered call or cash-secured put to its holder
 
 Data, 1 byte: discriminant `81`. The accounts are those of `DepositFundsToPosition`; `holder_funding_ata` receives the deposit. The program emits `PositionUnfunded` with `holder`, `market_pda`, `position_pda`, `amount` and `is_taker_buy`.
 
-Program events are written to the transaction log, which the runtime cuts at 10 KB. Keep a funding transaction to these instructions and their token-account setup; `flows.buildDepositFundsBatchIxs` fills each transaction up to its size limit (nine deposits on one market, fewer across markets).
+Program events are written to the transaction log, which the runtime cuts at 10 KB. Put only these instructions and their token-account setup in a funding transaction; `flows.buildDepositFundsBatchIxs` fills each transaction up to its size limit (nine deposits on one market, fewer across markets).
 
 ## Support
 

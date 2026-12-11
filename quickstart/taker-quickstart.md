@@ -35,11 +35,11 @@ The first message from the client is `Hello`. The server accepts only `protocol_
 
 `protocol_version`, `on_disconnect`, `client_name` and `client_version` are all required, and `Hello` accepts no other fields. `on_disconnect` is `cancel_quotes` or `keep_quotes`; it sets how a maker's quotes are handled on disconnect.
 
-The server responds with `Welcome`. `server_now_at_ms` is for clock sync, and `min_quote_validity_seconds` and `settlement_buffer_seconds` are the venue's quote window. Taker auth is lazy: you may authenticate immediately or defer until the first authenticated action. Discovery (`GetMarkets`, `GetMarketDescriptors`, `GetTokenCaps`, `GetIndicativePrices` and others) works before auth; see "Authentication requirements" in [`../reference/taker-api.md`](../reference/taker-api.md).
+The server responds with `Welcome`. `server_now_at_ms` is for clock sync, and `min_quote_validity_seconds` and `settlement_buffer_seconds` are the venue's quote window. Taker auth is lazy: you can authenticate immediately, or wait until the first authenticated action. Discovery (`GetMarkets`, `GetMarketDescriptors`, `GetTokenCaps`, `GetIndicativePrices` and others) works before auth; see "Authentication requirements" in [`../reference/taker-api.md`](../reference/taker-api.md).
 
 ### Fresh sign
 
-Send `StartAuth` with your wallet pubkey. The server replies with `AuthRequest` carrying a challenge string. The taker challenge includes a `Wallet:` line:
+1. Send `StartAuth` with your wallet pubkey. The server replies with `AuthRequest`, which carries a challenge string. The taker challenge includes a `Wallet:` line:
 
 ```
 Acta RFQ Authentication
@@ -51,7 +51,10 @@ Nonce: {hex_32_random_bytes}
 Issued At: {RFC3339_timestamp}
 ```
 
-Before signing, validate the complete challenge with the [canonical auth rules](../reference/ws-common.md#what-to-sign): the exact domain, wallet, nonce, timestamp and final newline. Reject arbitrary endpoint text. Then sign the original UTF-8 bytes with your wallet key (Ed25519, no prefix or hashing), base58-encode the 64-byte signature, and reply:
+2. Validate the full challenge with the [canonical auth rules](../reference/ws-common.md#what-to-sign): the exact domain, wallet, nonce, timestamp and final newline. Reject arbitrary endpoint text. Do this before you sign.
+3. Sign the original UTF-8 bytes with your wallet key (Ed25519, no prefix or hashing).
+4. Encode the 64-byte signature in base58.
+5. Send `AuthChallenge`:
 
 ```json
 {
@@ -64,17 +67,17 @@ Before signing, validate the complete challenge with the [canonical auth rules](
 }
 ```
 
-The signature is verified directly against `pubkey`. Auth must finish within 15 seconds of the challenge. The default allows three failed attempts and closes the connection on the fourth. On success the server sends `AuthSuccess { session_id, expires_at, role }` (`role` is `{ "type": "taker" }` for a taker) followed by `Snapshot`.
+The server verifies the signature directly against `pubkey`. Auth must finish in 15 seconds or less after the challenge. With the default limit, the server accepts three failed attempts. On the fourth failed attempt, the server closes the connection. On success, the server sends `AuthSuccess { session_id, expires_at, role }` (`role` is `{ "type": "taker" }` for a taker), then `Snapshot`.
 
 ### Session resume
 
-`AuthSuccess.expires_at` is a Unix timestamp in seconds. Persist `session_id` and `expires_at`. On reconnect, if `now < expires_at`, skip the wallet signature:
+`AuthSuccess.expires_at` is a Unix timestamp in seconds. Store `session_id` and `expires_at`. On reconnect, if `now < expires_at`, send `ResumeAuth` and skip the wallet signature:
 
 ```json
 { "type": "ResumeAuth", "data": { "session_id": "60459575-ed18-48e7-a297-83f8491a67d3" } }
 ```
 
-A valid session returns `AuthSuccess`. An invalid, expired or revoked one returns `AuthError { reason: "session_expired", message }`, and you fall back to the fresh-sign flow. Sessions have a 24h default TTL (sliding, capped at 7 days) and survive disconnects. A failed `ResumeAuth` counts toward the three-attempt limit.
+If the session is valid, the server returns `AuthSuccess`. If the session is invalid, expired or revoked, the server returns `AuthError { reason: "session_expired", message }`. Then use the fresh-sign flow. Sessions have a 24h default TTL (sliding, capped at 7 days) and survive disconnects. A failed `ResumeAuth` counts toward the three-attempt limit.
 
 ## Discovery
 
@@ -278,10 +281,12 @@ The server locks the quote and builds a transaction to sign:
 `last_valid_block_height` is the block height the transaction's blockhash is valid through. `tx_base64` is a v0 `VersionedTransaction` with two signature slots. The keeper is the fee payer and co-signer in slot 0. The taker signs slot 1 as the collateral authority. Steps (any language):
 
 1. Base64-decode `tx_base64` to bytes.
-2. Verify the transaction before signing (see below).
-3. Sign with the taker wallet key. Add the signature to slot 1. Do not touch slot 0, re-order accounts or change the message.
-4. Re-serialize the partially signed transaction and base64-encode it.
-5. Submit before `signature_deadline_at` (Unix seconds):
+2. Verify the transaction before you sign it (see below).
+3. Sign the transaction with the taker wallet key.
+4. Put the signature in slot 1. Do not change slot 0, the account order or the message.
+5. Serialize the partially signed transaction again.
+6. Encode it in base64.
+7. Send `SubmitSignedSponsoredTx` before `signature_deadline_at` (Unix seconds):
 
 ```json
 {
@@ -290,13 +295,13 @@ The server locks the quote and builds a transaction to sign:
 }
 ```
 
-`AcceptQuote` and `SubmitSignedSponsoredTx` are answered with a `Reply` (`accepted` or `error`) carrying the same `request_id`. A failed submission also says `delivery`: `not_forwarded` (this request was not sent) or `unknown` (it may have been). Treat the order as not executed only if every submission you made returned `not_forwarded`; otherwise check `GetOrderStatus` first.
+`AcceptQuote` and `SubmitSignedSponsoredTx` are answered with a `Reply` (`accepted` or `error`) carrying the same `request_id`. A failed submission also says `delivery`: `not_forwarded` (this request was not sent) or `unknown` (it may have been). If every submission that you made returned `not_forwarded`, the order did not execute. Otherwise, check `GetOrderStatus` before you treat the order as not executed.
 
 > The wallet must support versioned (v0) transaction signing. Browser wallets that only sign legacy transactions will not work. For headless and bot takers, sign the raw message bytes with the keypair directly (see below). If a wallet cannot sign arbitrary bytes at all, WebSocket auth also fails; use a server-side signer.
 
 ### Sponsored transaction: raw signing
 
-The TypeScript SDK provides a signing helper that verifies the served transaction. Before signing with any other tool, verify the program, market, product terms, quantity, price, accounts and all instructions against your accepted order. The [expected instructions](#expected-instructions) are listed below. For a custom byte-level signer you do not need to reconstruct a `VersionedTransaction`. `tx_base64` decodes to Solana's wire transaction format:
+The TypeScript SDK provides a signing helper that verifies the served transaction. If you sign with any other tool, first verify these items against your accepted order: the program, market, product terms, quantity, price, accounts and all instructions. The [expected instructions](#expected-instructions) are listed below. For a custom byte-level signer you do not need to reconstruct a `VersionedTransaction`. `tx_base64` decodes to Solana's wire transaction format:
 
 ```
 <shortvec(sig_count)> | sig[0..64] | sig[1..64] | … | <message bytes>
@@ -313,9 +318,10 @@ To sign:
 
 1. Read the `shortvec` at offset 0 to get `sig_count` and its byte length `n`.
 2. `msg_start = n + sig_count * 64`. The message bytes are `tx[msg_start..]`.
-3. Produce a raw 64-byte Ed25519 signature over those message bytes with the taker key. Signing the message bytes directly is a valid transaction signature.
+3. Sign those message bytes with the taker key. The result is a raw 64-byte Ed25519 signature. A signature over the message bytes is a valid transaction signature.
 4. Write the 64 bytes into slot 1: `tx[n + 64 .. n + 128] = signature`.
-5. Base64-encode the whole buffer and return it in `SubmitSignedSponsoredTx`.
+5. Base64-encode the whole buffer.
+6. Send the result in `SubmitSignedSponsoredTx`.
 
 Do not modify the message bytes, the account order or slot 0.
 
@@ -326,7 +332,7 @@ Library shortcuts:
 - **Python** (`solders`): `tx = VersionedTransaction.from_bytes(raw)`, sign `bytes(tx.message)`, assign into index 1 of `tx.signatures`, re-serialize.
 - **TypeScript**: `verifyAndSignTakerFill({ txBase64, quote, rfq, keeper, taker, tables, bounds, signer, makerVault })` from `@acta-markets/ts-sdk/ws` (no `@solana/web3.js`).
 
-`verifyAndSignTakerFill` rebuilds the expected transaction from the accepted quote and the RFQ terms and refuses to sign on any mismatch. It checks the program and market PDA, the order ID recomputed from the quote (it must equal `order_id`), the maker's Ed25519 check over it right before the open instruction, the open instruction's accounts and arguments, the keeper fee payer, no extra signers or instructions, and a compute budget within `bounds`. For a cash package or a collar it checks the structure open instruction with the legs and the payer the program will store. `keeper` is the `GlobalConfig.hot_authority` address. Pass the wallet's `signTransaction` as the helper's `signer` instead of calling it on the served transaction directly. Details: [`web-client-ts-sdk.md`](web-client-ts-sdk.md).
+`verifyAndSignTakerFill` rebuilds the expected transaction from the accepted quote and the RFQ terms and refuses to sign on any mismatch. It checks the program and market PDA, the order ID recomputed from the quote (it must equal `order_id`), the maker's Ed25519 check over it right before the open instruction, the open instruction's accounts and arguments, the keeper fee payer, no extra signers or instructions, and a compute budget within `bounds`. For a cash package or a collar it checks the structure open instruction with the legs and the payer the program will store. `keeper` is the `GlobalConfig.hot_authority` address. Pass the wallet's `signTransaction` to the helper as `signer`. Do not call it on the served transaction directly. Details: [`web-client-ts-sdk.md`](web-client-ts-sdk.md).
 
 ### Expected instructions
 
@@ -375,9 +381,11 @@ Drop an update only if its `order_version` or `rfq_version` is lower than the on
 
 ### 5. Failure and retry
 
-A `failed` `reason` is `{ type, message }`: branch on `type` (see [`OrderUpdate`](../reference/taker-api.md#orderupdate-server---taker)), show `message`. No reason authorizes replaying the old order; take another quote or open a new RFQ. The keeper retries its own submission failures within five attempts and sends `failed` only when the transaction cannot land; an uncertain outcome sends nothing, so reconcile a silent order with `GetOrderStatus`.
+A `failed` `reason` is `{ type, message }`. Branch on `type` (see [`OrderUpdate`](../reference/taker-api.md#orderupdate-server---taker)). Show `message`. No reason permits you to replay the old order. Take another quote or open a new RFQ.
 
-On a signature timeout or tx-build failure, the order gets `OrderUpdate` `failed` and the RFQ gets `RfqUpdate` `available`. Only the winning quote is discarded; still-valid losing quotes are restored.
+The keeper retries its own submission failures, up to five attempts. It sends `failed` only when the transaction cannot land. If the outcome is uncertain, the keeper sends nothing. If an order gets no final update, reconcile it with `GetOrderStatus`.
+
+If the signature times out or the transaction build fails, the order gets `OrderUpdate` `failed` and the RFQ gets `RfqUpdate` `available`. The server discards only the winning quote. It restores the losing quotes that are still valid.
 
 ## Cancelling
 
@@ -429,7 +437,11 @@ Subscribing to `chain_events` additionally delivers `ChainEvent` frames such as 
 
 ## Reconnection and recovery
 
-Subscriptions do not persist across disconnects, and the server does not replay missed events. After reconnect, re-authenticate (resume or fresh), resubscribe, then rehydrate:
+Subscriptions do not persist across disconnects, and the server does not replay missed events. After you reconnect:
+
+1. Authenticate again (resume or fresh).
+2. Subscribe again.
+3. Read the current state again with these requests:
 
 ```json
 {
@@ -471,7 +483,10 @@ Subscriptions do not persist across disconnects, and the server does not replay 
 
 Lifecycle events can be redelivered after recovery. Process them idempotently by `order_id` and gate on `*_version`.
 
-After `AuthSuccess`, reconcile `GetMyActiveRfqs`, `GetPositions` and `GetOrderStatus`. Only a successful resume of the same credential transfers ownership of an unfinished signature. For the same pending order whose signature was not sent, repeat the exact `AcceptQuote` to retrieve the signing payload. For a submitted or enqueued order, query status without replaying trading commands.
+After `AuthSuccess`, reconcile your state with `GetMyActiveRfqs`, `GetPositions` and `GetOrderStatus`. Only a successful resume of the same credential transfers ownership of an unfinished signature. Then:
+
+- If the signature of a pending order in that session was not sent, send the exact same `AcceptQuote` again. The server sends the signing payload again.
+- If an order is submitted or enqueued, query its status. Do not send trading commands again.
 
 `OrderStatus` carries `{ request_id, order_id, state }`, with `state` equal to `{ "type": "pending" }`, `{ "type": "confirmed", "position_pda": "..." }`, `{ "type": "expired" }` (never executed and never can) or `{ "type": "unknown" }`. It has no `order_version`; versions apply to lifecycle pushes. `unknown`, missing positions and timeouts leave the outcome unresolved. See [Delivery and recovery](../reference/taker-api.md#delivery-and-recovery).
 
