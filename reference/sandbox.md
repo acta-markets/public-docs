@@ -48,7 +48,7 @@ You need devnet SOL for transaction fees and devnet USDC for premium and collate
 3. Paste your wallet address.
 4. Request an airdrop.
 
-If `maker_owner` and `quote_signing` are separate wallets, fund both wallets.
+Fund the `maker_owner` wallet. It signs and pays for every maker transaction. The `quote_signing` key signs only the auth challenge and `order_id` values, off-chain. It never signs or pays for a transaction, so it needs no SOL.
 
 You can also use the CLI:
 
@@ -96,7 +96,7 @@ Authentication uses the same Ed25519 challenge-response as production.
 | Indicative pricing | Supported |
 | Sponsored tx signing | Supported |
 | Oracle | Backend reads its configured Pyth/Hermes feeds; settlement publication writes Acta oracle accounts. Oracle readiness is checked independently of Solana cluster selection |
-| HTTP API | Public read endpoints available under `/api/v1` (`/venue`, `/tokens`, `/markets`, `/makers`, `/vaults`, `/stats`); participant RFQs/orders require an authenticated session |
+| HTTP API | Public read endpoints available under `/api/v1` (`/venue`, `/tokens`, `/markets`, `/prices`, `/earn-summary`, `/makers`, `/vaults`, `/depositors`, `/seasons`, `/stats`; see [HTTP API](http-api.md)); participant RFQs/orders require an authenticated session |
 
 ## Differences from production
 
@@ -142,7 +142,7 @@ import { ACTA_IDL } from "@acta-markets/ts-sdk";
 
 The package also contains the JSON file at `node_modules/@acta-markets/ts-sdk/dist/idl/acta_contract.json`. Raw clients can read that file without using the TypeScript builders.
 
-Builders: `buildMakerDepositIx` and `buildDepositFundsToPositionIx` from `@acta-markets/ts-sdk/chain`, or `ChainClient::maker_deposit`, `ChainClient::fund_position` and `ChainClient::withdraw_position_funds` (`chain::build_withdraw_position_funds_ixs`, `acta-maker-sdk` 0.11.1) in the Rust SDK (`chain-rpc` feature). For a position holder, `flows.buildDepositFundsIxs`, `flows.buildDepositFundsBatchIxs` and `flows.buildWithdrawFundsIxs` from `@acta-markets/ts-sdk/chain` also create the token accounts and wrap native SOL.
+Builders: `buildMakerDepositIx` and `buildDepositFundsToPositionIx` from `@acta-markets/ts-sdk/chain`, or `ChainClient::maker_deposit`, `ChainClient::fund_position` and `ChainClient::withdraw_position_funds` (`chain::build_withdraw_position_funds_ixs`, `acta-maker-sdk` 0.15.0) in the Rust SDK (`chain-rpc` feature). For a position holder, `flows.buildDepositFundsIxs`, `flows.buildDepositFundsBatchIxs` and `flows.buildWithdrawFundsIxs` from `@acta-markets/ts-sdk/chain` also create the token accounts and wrap native SOL.
 
 ### `MakerDeposit`
 
@@ -160,9 +160,9 @@ Data, 9 bytes: discriminant `4`, then `amount` as `u64`. `amount` must not be `0
 
 ### `DepositFundsToPosition`
 
-Funds the settlement leg of an `open` covered call or cash-secured put; the position becomes `funded`. Cash packages and vault-held positions are rejected. The signer is the position `holder`: the maker owner of a sold position, or the buyer of a bought one. A buyer deposits strictly before `expiry_ts`; a maker has no deadline while the position is `open`.
+Funds the settlement leg of an `open` covered call or cash-secured put, or tops up an `open` collar; the position becomes `funded`. Cash packages and vault-held positions are rejected. The signer is the position `holder`: the maker owner of a sold position, or the buyer of a bought one. The buyer of a single option deposits strictly before `expiry_ts`; a maker has no deadline while the position is `open`. A collar holder can top up until the market is finalized.
 
-Data, 1 byte: discriminant `9`. There are no arguments: the program computes the amount. A covered call takes `scaled_quote_amount(strike, quantity)` of the quote mint, and a cash-secured put takes `quantity` of the underlying mint.
+Data, 1 byte: discriminant `9`. There are no arguments: the program computes the amount. A covered call takes `scaled_quote_amount(strike, quantity)` of the quote mint, a cash-secured put takes `quantity` of the underlying mint, and a collar takes its top-up, `scaled_quote_amount(K2 - K1, quantity)`, of the quote mint.
 
 | # | Account | Writable | Signer | Rule |
 |---|---|---|---|---|
@@ -178,7 +178,7 @@ The program emits `TakerBuyFunded` for a bought position and `DepositFundsToPosi
 
 ### `WithdrawFundsFromPosition`
 
-Returns the deposit of a `funded` covered call or cash-secured put to its holder strictly before `expiry_ts`; the position is `open` again and can be funded again. Vault-held positions are rejected.
+Returns the deposit of a `funded` covered call, cash-secured put or collar to its holder strictly before `expiry_ts`; the position is `open` again and can be funded again. Vault-held positions are rejected.
 
 Data, 1 byte: discriminant `81`. The accounts are those of `DepositFundsToPosition`; `holder_funding_ata` receives the deposit. The program emits `PositionUnfunded` with `holder`, `market_pda`, `position_pda`, `amount` and `is_taker_buy`.
 

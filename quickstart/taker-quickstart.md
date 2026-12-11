@@ -233,8 +233,7 @@ Makers stream `QuoteReceived`. Each quote is firm and hash-bound through `order_
 ```
 
 - `terms` is the RFQ's `terms`, or for a single physical option the same kind and side at one of `order_options.strikes`, the strike ladder whose first strike is yours. Every other package has `order_options` `{ "type": "exact" }`.
-- `price` is the gross premium per underlying unit (`1e9` scale). Use it with `order_id` for all order operations.
-- `price` is per package unit, `1e9`-scaled and signed: positive, you pay; negative, you receive. Lower is better for you.
+- `price` is the gross premium per package unit, `1e9`-scaled and signed: positive, you pay; negative, you receive. Lower is better for you. Use it with `order_id` for all order operations.
 - `net_price` is a display estimate of the same price after the protocol fee. The authoritative amount is computed on chain at open and appears as `premium_atoms` on the position row.
 
 You pick the winner; the server's ranking is advisory. One quote fills the full quantity, with no partial fills.

@@ -142,8 +142,8 @@ import { ALL_POSITIONS } from "@acta-markets/ts-sdk/ws";
 
 ws.on("positions", (positions) => { /* PositionInfo[] */ });
 ws.getPositions(ALL_POSITIONS);
-// Filtered: { market: { type: "only", value: marketPda }, underlying_mint: { type: "all" },
-//             status: ["open"], min_expiry_ts: { type: "unbounded" } }
+// Filtered: { market_pda: { type: "only", value: marketPda }, underlying_mint: { type: "all" },
+//             status: { type: "only", value: ["open"] }, min_expiry_ts: null }
 ```
 
 ### 6. Create RFQ

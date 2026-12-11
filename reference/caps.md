@@ -356,7 +356,7 @@ These variants appear in `rejected` quotes, `RfqSkipped` and `QuoteCheck` when a
 
 ## Monitoring caps
 
-`GetMyCaps` is cheap enough to poll; 60 seconds is a reasonable default. `utilization` on a limited platform cap is `used / max` and is **not clamped**: values above `1.0` are a real over-budget state (limits can be tightened below live usage). Many makers stop submitting new quotes once utilization exceeds `0.9`, leaving headroom for in-flight quotes.
+`GetMyCaps` is cheap enough to poll; 60 seconds is a reasonable default. `utilization` on a platform cap with a nonzero `max` is `used / max` and is **not clamped**: values above `1.0` are a real over-budget state (limits can be tightened below live usage). Many makers stop submitting new quotes once utilization exceeds `0.9`, leaving headroom for in-flight quotes.
 
 `MakerCapsUpdated` is pushed to the maker's session without a subscription when the caps projection changes for that maker. It carries `caps_snapshot` (the same `positions`, `notional`, `balances` and `quote_liabilities` as `MyCaps`) and `reason`: `lifecycle` when a settled or liquidated position released capacity, `policy` when an administrator changed a limit that applies to the maker.
 

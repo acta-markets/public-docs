@@ -920,7 +920,11 @@ Uses [common paging](ws-common.md#paging).
 4. If the position is out of the money, the taker gets the collateral back. If it is in the money, the taker receives the maker's settlement asset.
 5. If the maker did not fund an in-the-money position, normal settlement fails until a liquidator submits a liquidation transaction. The taker receives the settlement asset when that transaction lands.
 
-**Call spread, put spread and cash put** (cash-settled): the position opens with the taker's collateral `C` locked and the net premium paid to the taker. After the market is finalized the position settles in the quote mint: the maker receives its payoff and the taker receives the rest of `C`. There is no funding step and no liquidation.
+These steps are for a covered call or cash-secured put that the taker writes. If you buy a single option, you are the holder: you lock nothing at open and pay the premium. To exercise it, deposit the settlement asset with `DepositFundsToPosition` strictly before expiry. An unfunded in-the-money buy settles as `not_exercised`.
+
+**Collar** (physical): the side long the put locks `quantity` underlying, and the other side, the holder, locks the notional at `K1`. The holder can top up to the notional at `K2` until the market is finalized. Settlement depends on the zone of the fixing: `put`, `between` or `call`.
+
+**Cash packages** (spreads, butterflies, condors, a cash put): each side locks its own worst case in the quote mint at open, and the payer pays the gross premium. After the market is finalized, the payoff `Σ ratio × intrinsic` moves between the two locks in the quote mint, and each side keeps the rest. There is no funding step and no liquidation.
 
 See [Protocol Flow](protocol-flow.md) for the settlement scenarios.
 

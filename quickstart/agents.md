@@ -46,7 +46,7 @@ import { cashSecuredPut, describe, grossFromIndicative1e9, previewFill } from "@
 const terms = cashSecuredPut(136_000_000_000n); // write a put: put 136 -1, physical
 const fees = quoteToken.protocol_fees; // /tokens or GetTokens, per quote token
 // A written option's indicative is net of the fee; the price is the gross, negative: you receive it.
-const gross = grossFromIndicative1e9(BigInt(strikePrice), terms, fees); // a strike's `price` of type "quoted"
+const gross = grossFromIndicative1e9(BigInt(strikePrice), terms, fees); // a strike's `price`, when it is not null
 const preview = previewFill({
   terms,
   price: (-gross).toString(),
