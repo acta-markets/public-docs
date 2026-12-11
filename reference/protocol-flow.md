@@ -51,7 +51,7 @@ A `funded` position cannot be liquidated. An `open` ITM position cannot be settl
 
 ### Physical: a collar
 
-The collar opens with `OpenStructure`: the writer locks the underlying, the holder the quote at `K1`. The holder may top up the call to `K2` with `DepositFundsToPosition` (`open` → `funded`). `SettleCollar` is permissionless once the market is finalized. Below `K1` the holder takes the underlying and the writer the holder's quote; between the strikes both get their deposits back; above `K2` a funded holder buys the underlying at `K2`, and an unfunded one receives the call's value in the underlying. A collar is never liquidated. Which of the two a writer gets above `K2`, quote or kept underlying, is the holder's choice up to settlement; both are worth the same at the fixing.
+The collar opens with `OpenStructure`: the writer locks the underlying, the holder the quote at `K1`. The holder may top up the call to `K2` with `DepositFundsToPosition` (`open` → `funded`). `SettlePosition` settles it, permissionless once the market is finalized, and emits the `SettleCollar` event. Below `K1` the holder takes the underlying and the writer the holder's quote; between the strikes both get their deposits back; above `K2` a funded holder buys the underlying at `K2`, and an unfunded one receives the call's value in the underlying. A collar is never liquidated. Which of the two a writer gets above `K2`, quote or kept underlying, is the holder's choice up to settlement; both are worth the same at the fixing.
 
 ### Cash packages
 
@@ -268,7 +268,7 @@ At-the-money counts as OTM.
 
 ### Cash outcomes
 
-`SettlePosition` pays `holder_payoff` to the holder and `writer_return` to the writer, both in the quote mint, and closes the position. If one owner is on both sides, both amounts go to distinct quote accounts or one shared account. The final `state` is `settled { settlement: cash { settlement_price, received } }`. A collar settles with `SettleCollar` as `settled { settlement: collar { settlement_price, received } }`. `received { underlying, quote }` is what the viewer of the row received: a position row is always one side's view.
+`SettlePosition` pays `holder_payoff` to the holder and `writer_return` to the writer, both in the quote mint, and closes the position. If one owner is on both sides, both amounts go to distinct quote accounts or one shared account. The final `state` is `settled { settlement: cash { settlement_price, received } }`. A collar settles through `SettlePosition` (event `SettleCollar`) and ends as `settled { settlement: collar { settlement_price, received } }`. `received { underlying, quote }` is what the viewer of the row received: a position row is always one side's view.
 
 ## Funding deadline (physical positions)
 
