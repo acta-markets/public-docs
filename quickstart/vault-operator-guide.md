@@ -13,7 +13,7 @@ The operator key is the vault's governance key or its primary delegate. Governan
 | Bit | Name | Needed to |
 |---|---|---|
 | `1` | `OPEN_AS_WRITER` | Write as taker: send an RFQ for a package the vault writes |
-| `2` | `SIGN_HOLDER_QUOTES` | Quote RFQs whose taker writes (the vault holds), including the accumulator |
+| `2` | `SIGN_HOLDER_QUOTES` | Quote RFQs whose taker writes (the vault holds), including the standing-order auction |
 | `4` | `FUND_HOLDER` | Fund a physical option the vault holds, to exercise it |
 | `8` | `REBALANCE` | Rebalance swaps; liquidate other parties' positions with the vault's capital |
 | `16` | `PROCESS_CAPITAL` | Price equity, process requests, finalize the cycle (capital cycle) |
@@ -144,7 +144,7 @@ client.close().await?;
 - **Skip, do not stop**, on `ValidUntilAfterMarketExpiry`, `Terms` (a price the program would not open) and `PremiumRoundsToZero`: the quote does not fit this RFQ. `NotReady` means the connection changed since the message arrived; the next RFQs come in the new epoch.
 - **Validity.** The venue is the quote window (`QuoteWindow`): at signing, `valid_until` must be at least `now + min_quote_validity_seconds`, and a quote whose selection cutoff (`valid_until − settlement_buffer_seconds`) has passed is refused. A selected quote binds the vault until `valid_until`.
 - **Which RFQs arrive.** Both sides, on the `vaults` channel, a side only if the key holds its quote bit (`client.can_maker()` to hold, `client.can_write_buys()` to write), within `shapes`. In Idle any expiry; in Active only the cycle's expiry. A buy whose collateral the vault's last observed leg balance cannot cover is not sent.
-- **Accumulator.** An RFQ with an [`accumulator` deal](../reference/maker-api.md#accumulator-deals) is a sell RFQ: quote it as holder for the whole quantity, valid past `window_end`. If it wins, the keeper hands it out to the standing orders, one position each, held by the vault. See the `vault_accumulator_quote` example.
+- **Standing orders.** An RFQ with a [`standing_order` deal](../reference/maker-api.md#standing-order-deals) is a sell RFQ: quote it as holder for the whole quantity, valid past `window_end` and no later than `handout_end`. If it wins, the keeper hands it out to the standing orders, one position each, held by the vault. See the `vault_standing_order_quote` example.
 - **Stop.** `OnDisconnect::CancelQuotes` cancels on a dropped connection; `cancel_all_quotes` cancels before you close. A cancel refuses only your own selected quote (`QuoteLocked`, action `reconcile`): it ends `filled` or `released`.
 - **Vault to vault.** Writer and holder must be two distinct vaults, each checked for its own bits and cycle.
 
@@ -157,11 +157,13 @@ client.close().await?;
 | The vault | Quote from | Transaction | Intent | Signed by |
 |---|---|---|---|---|
 | writes as taker (`OPEN_AS_WRITER`) | a maker | `OpenPositionForVaultWriter` / `OpenStructureForVaultWriter` | `Sale` | the vault operator |
-| writes as taker (`OPEN_AS_WRITER`) | another vault | `OpenPositionBetweenVaults` / `OpenStructureBetweenVaults` | `BetweenVaults` | the vault operator |
+| writes as taker (`OPEN_AS_WRITER`) | another vault | `OpenPositionBetweenVaults` / `OpenStructureBetweenVaults`, side 0 | `BetweenVaults` | the vault operator |
 | holds as taker (`BUY_FROM_MAKERS`) | a maker | `OpenPositionForVaultTakerBuy` / `OpenStructureForVaultTakerBuy` | `Purchase` | the vault operator |
-| holds as taker (`BUY_FROM_MAKERS`) | another vault | `OpenPositionBetweenVaultsTakerBuy` / `OpenStructureBetweenVaultsTakerBuy` | `PurchaseFromVault` | the vault operator |
+| holds as taker (`BUY_FROM_MAKERS`) | another vault | `OpenPositionBetweenVaults` / `OpenStructureBetweenVaults`, side 1 | `PurchaseFromVault` | the vault operator |
 | holds as maker (`SIGN_HOLDER_QUOTES`) | its own quote | `OpenPositionForVaultHolder` / `OpenStructureForVaultHolder` | `Fill` | the taker wallet, which checks it |
 | writes as maker (`SIGN_WRITER_QUOTES`) | its own quote | `OpenPositionForVaultWriter` / `OpenStructureForVaultWriter`, holder byte 1 | `Buy` | the buying wallet, which checks it |
+
+Each pair names one instruction: the single and the structure share opcode 41, 42, 82 or 61, and the data length tells them apart. `OpenPositionBetweenVaults` (61) ends with a side byte: `0` when the writer vault's delegate takes the holder vault's quote, `1` when the holder vault's delegate buys.
 
 When a vault quotes another vault's RFQ, the taker vault's operator signs with `BetweenVaults` or `PurchaseFromVault`. `Fill` and `Buy` are for the wallet on the other side (`chain::vault::verify_vault_open`, TS `flows.verifyVaultOpen`): a vault client refuses to sign an intent whose signer is not its operator (`ParticipantSigner`).
 

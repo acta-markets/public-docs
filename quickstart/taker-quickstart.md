@@ -354,11 +354,13 @@ The open instruction depends on the product and the maker:
 | Quote | Instruction | Discriminant |
 |---|---|---|
 | Single option, ordinary maker | `OpenPosition` | `7` |
-| Cash package or collar, ordinary maker | `OpenStructure` | `77` |
+| Cash package or collar, ordinary maker | `OpenStructure` | `7` |
 | Single option, vault maker, you write | `OpenPositionForVaultHolder` | `42` |
-| Cash package or collar, vault maker, the vault holds | `OpenStructureForVaultHolder` | `79` |
+| Cash package or collar, vault maker, the vault holds | `OpenStructureForVaultHolder` | `42` |
 | Single option, vault maker, you buy | `OpenPositionForVaultWriter`, holder byte `1` | `41` |
-| Cash package or collar, vault maker, you hold | `OpenStructureForVaultWriter`, holder byte `1` | `78` |
+| Cash package or collar, vault maker, you hold | `OpenStructureForVaultWriter`, holder byte `1` | `41` |
+
+A single and a structure share one discriminant. The data length tells them apart: a single is 74 bytes and a structure 107, plus the trailing `side` or holder byte where the instruction has one. Discriminants 77 to 80 and 83 to 85 are retired; the program rejects them with `InvalidInstructionData`.
 
 A vault maker's transaction has no steps 3 to 5. When you buy from a vault it has only steps 1, 2, 7, 8 and 9: you sign slot 1, pay the gross premium from your quote ATA, and the vault's delegate key signs the order id in step 8.
 

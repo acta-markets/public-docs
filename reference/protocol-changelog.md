@@ -1,5 +1,54 @@
 # Protocol changelog
 
+## 2026-12-13: six open instructions, standing orders without Wheel
+
+Breaking on chain and on the wire; the protocol string stays `1.0.0`.
+
+**Opens.** The 13 open instructions are now 6. A single and a structure share one opcode, and
+the data length tells them apart: a single is 74 bytes, a structure 107, plus the trailing side
+or holder byte where the instruction has one. Account lists, flags, errors and the order-id
+preimage are unchanged.
+
+| Was | Now |
+|---|---|
+| `OpenStructure` (77) | `7`, the same body |
+| `OpenStructureForVaultWriter` (78) | `41`, the same body and holder byte |
+| `OpenStructureForVaultHolder` (79) | `42`, the same body |
+| `OpenStructureForVaultTakerBuy` (83) | `82`, the same body |
+| `OpenPositionBetweenVaults` (61), `OpenStructureBetweenVaults` (80) | `61` with a new trailing side byte `0` |
+| `OpenPositionBetweenVaultsTakerBuy` (84), `OpenStructureBetweenVaultsTakerBuy` (85) | `61` with side byte `1` |
+
+Opcodes 77, 78, 79, 80, 83, 84 and 85 fail with `InvalidInstructionData`. `OpenPositionsForOrders`
+(93) is unchanged. In `61`, `actor` is the writer vault's delegate (`OPEN_AS_WRITER`) with side `0`
+and the holder vault's delegate (`BUY_FROM_MAKERS`) with side `1`.
+
+**Standing orders.**
+
+- The `wheel` rule (2) is gone; a rule is `accumulate` (0) or `distribute` (1).
+- `min_apr_bps` must be above zero on create and update.
+- No window lock: deposit, withdraw, update and close work at any time. These four owner
+  instructions (89 to 92) no longer take the config account, and error 1122 (`OrderFrozen`) is gone.
+- The shared config is `StandingOrderConfig` at `["standing_order_config"]` (was the accumulator
+  config). `SetStandingOrderConfig` stays op 94, and `StandingOrderConfigSet` stays event kind 91.
+- `OpenPositionsForOrders` rejects a quote whose `valid_until` is after the end of the current
+  window (`OutsideAuctionWindow`).
+- A position a standing order writes has the new `Position.flags` bit 3, `ORDER_WRITER` (`0x08`).
+  Settling or liquidating it emits the new `StandingOrderPaid { order, account, mint, amount }`
+  (kind 94).
+- `Bid` stores `payer`. `CloseBid` takes `payer` as its fourth account, writable, equal to
+  `Bid.payer`, and returns the rent to it.
+
+**Wire.**
+
+- The deal type `accumulator` is `standing_order`; `AccumulatorAllocation` is
+  `StandingOrderAllocation`. Field names are unchanged.
+- The `standing_order` deal carries `handout_end`, the end of the program's auction window. A quote
+  has to stay valid past `window_end` and end by `handout_end`. A later `valid_until` is refused
+  with `invalid_valid_until`.
+- The server reads the escrows one hour before the window starts, and opens the auctions at the
+  start. If the selected quote's buyer fails, the server falls back to the next best quote, at most
+  three times, while the window lasts.
+
 ## 2026-12-10: plain caps and nullable fields
 
 Breaking on the wire; the protocol string stays `1.0.0`. A value that may be absent is now a

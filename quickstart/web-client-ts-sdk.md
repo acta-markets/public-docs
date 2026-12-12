@@ -474,7 +474,7 @@ step 10 if you need that.
 
 ## Standing orders
 
-A standing order sells covered calls or cash-secured puts from an escrow, once a day, without a session (see [Standing orders and the accumulator](../reference/protocol-flow.md#standing-orders-and-the-accumulator)). The calls build instructions for the owner's wallet to sign; send them with your usual transaction pipeline.
+A standing order sells covered calls or cash-secured puts from an escrow, once a day, without a session (see [Standing orders](../reference/protocol-flow.md#standing-orders)). The calls build instructions for the owner's wallet to sign; send them with your usual transaction pipeline.
 
 ```ts
 import { chain } from "@acta-markets/ts-sdk";
@@ -484,12 +484,12 @@ const { order, ix } = await chain.buildCreateStandingOrderIx({
   owner,
   id: 1n,
   pair,
-  terms: { rule: { kind: "wheel", putStrike: 80_000_000_000n, callStrike: 100_000_000_000n }, minAprBps: 1_500, lot: 100_000_000n },
+  terms: { rule: { kind: "accumulate", putStrike: 80_000_000_000n }, minAprBps: 1_500, lot: 100_000_000n },
   operator: owner.address,
   deposit: { underlying: 0n, quote: 160_000_000n },
 });
 
-// Deposits and withdrawals move one mint; they are refused inside the auction window.
+// Deposits and withdrawals move one mint, at any time.
 await chain.buildOrderTransferIx({ direction: "deposit", owner, order, mint: quoteMint, tokenProgram: quoteTokenProgram, amount: 80_000_000n });
 
 // Update replaces terms, pause flag and operator together; start from the order as it is.
@@ -499,7 +499,7 @@ await chain.buildUpdateStandingOrderIx({ authority: owner, order, ...chain.curre
 await chain.buildCloseStandingOrderIx({ owner, order, pair });
 ```
 
-`fetchStandingOrderView` returns the terms, `paused`, both escrow balances, the occupied position slots, `sale` (the side, strike and whole lots it would sell now) and `livePremium`, the net premium of its positions still on chain. `fetchAuctionWindow` reads the window; `auctionState(window, now)` says whether orders are frozen and when the next cutoff is.
+`fetchStandingOrderView` returns the terms, `paused`, both escrow balances, the occupied position slots, `sale` (the side, strike and whole lots it would sell now) and `livePremium`, the net premium of its positions still on chain. `fetchAuctionWindow` reads the window; `auctionState(window, now)` says whether the window is open now (`frozen`; orders are no longer locked in it) and when the next window starts (`nextCutoff`). The server reads the escrows one hour before that start.
 
 ## Connection management
 
