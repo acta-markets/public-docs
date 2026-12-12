@@ -2,7 +2,7 @@
 
 How to run a headless client (a bot, a strategy loop or an LLM agent) against Acta. The protocol is
 the same one the web app uses; this page covers what changes when nobody watches the session.
-Examples use the TypeScript SDK (`@acta-markets/ts-sdk` 0.12.0 or later).
+Examples use the TypeScript SDK (`@acta-markets/ts-sdk` 0.13.0 or later).
 
 ## Headless keypair
 

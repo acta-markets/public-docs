@@ -1,6 +1,6 @@
 # Vault operator guide
 
-This guide is for the key that runs an Acta vault with the Rust SDK (`acta-maker-sdk` 0.15.0, features `vault`, `chain-rpc` and `http`). Give the key its rights and start one client. Then quote, sign fills and swaps, and let the SDK run the capital cycle. The SDK does authentication and reconnects. It also does connection epochs, mint decimals, lookup tables for the trades it runs and the deposit-window clock. Read-only vault data is on the [HTTP API](../reference/http-api.md#vaults).
+This guide is for the key that runs an Acta vault with the Rust SDK (`acta-maker-sdk` 0.16.0, features `vault`, `chain-rpc` and `http`). Give the key its rights and start one client. Then quote, sign fills and swaps, and let the SDK run the capital cycle. The SDK does authentication and reconnects. It also does connection epochs, mint decimals, lookup tables for the trades it runs and the deposit-window clock. Read-only vault data is on the [HTTP API](../reference/http-api.md#vaults).
 
 A vault is a share-accounted pool for one token pair. Deposits, withdrawals, equity and share price are in the **main** mint. **second** is the other token. The vault trades any Acta market whose `(underlying, quote)` is `{main, second}`, as writer or holder. It trades in every package that the pair allows: single options, collars, cash packages of up to four legs. See [Protocol flow](../reference/protocol-flow.md#packages). Each payment comes from the leg that holds its mint.
 

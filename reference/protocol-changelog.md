@@ -2,7 +2,8 @@
 
 ## 2026-12-13: six open instructions, standing orders without Wheel
 
-Breaking on chain and on the wire; the protocol string stays `1.0.0`.
+Breaking on chain and on the wire; the protocol string stays `1.0.0`. Released on devnet with
+`acta-maker-sdk` 0.16.0 and `@acta-markets/ts-sdk` 0.13.0.
 
 **Opens.** The 13 open instructions are now 6. A single and a structure share one opcode, and
 the data length tells them apart: a single is 74 bytes, a structure 107, plus the trailing side

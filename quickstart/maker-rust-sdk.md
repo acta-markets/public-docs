@@ -12,7 +12,7 @@ For JSON-layer integrations, see [`maker-quickstart.md`](maker-quickstart.md). M
 
 ```toml
 [dependencies]
-acta-maker-sdk = { version = "0.15.0", features = ["ws-client"] }
+acta-maker-sdk = { version = "0.16.0", features = ["ws-client"] }
 ```
 
 The SDK speaks WS protocol `1.0.0` (`WS_PROTOCOL_VERSION`). The wire is closed. Every field is present. A value that can be absent is a nullable field. Decoding rejects unknown message types, error codes, enum values and missing fields. This guide is for ordinary makers. Vault operators use the `vault` feature. See the [vault operator guide](vault-operator-guide.md).
