@@ -28,13 +28,14 @@ ws.connectAndAuthenticate(auth);
 await ws.waitForAuthenticated(30_000);
 ```
 
-The same key signs the auth challenge and the sponsored transactions, so it controls the wallet's
-funds. Use a dedicated wallet funded only with what the agent may trade. On devnet the venue funds a
-new wallet with SOL, USDC-Dev and test assets at its first sign-in, and tops it up later when a
-balance is low; see [Sandbox](../reference/sandbox.md).
+The same key signs the auth challenge and the sponsored transactions. Thus the key controls the
+funds of the wallet. Use a dedicated wallet. Put in it only the funds that the agent can trade. On
+devnet, the venue funds a new wallet with SOL, USDC-Dev and test assets at its first sign-in. The
+venue adds funds again later when a balance is low. See [Sandbox](../reference/sandbox.md).
 
-The SDK reconnects, authenticates again (resume first, a fresh signature after `session_expired`),
-resubscribes and re-reads open RFQs and positions on its own. The agent does not handle any of that.
+The SDK does these steps on its own: it reconnects, authenticates again, subscribes again and reads
+open RFQs and positions again. To authenticate, it tries resume first, and a fresh signature after
+`session_expired`. The agent does not do any of these steps.
 
 ## Price before you ask
 
@@ -60,16 +61,16 @@ const preview = previewFill({
 const view = describe(terms, -gross); // view.maxProfit, view.maxLoss, view.breakevens, view.pnl(S)
 ```
 
-The fee follows the program's rule: a single option pays the smaller of `premium_bps` of the price and
-`volume_bps` of the strike; a cash package or collar pays the volume fee. An indicative is the median
-of maker answers, net of the fee for a written option and gross for a bought one; it is not a firm
-quote. With a real quote, pass `QuoteReceived.price`, which is the signed gross price. Indicatives exist
+The fee follows the rule of the program. A single option pays the smaller of `premium_bps` of the
+price and `volume_bps` of the strike. A cash package or collar pays the volume fee. An indicative is
+the median of maker answers. For a written option it is net of the fee. For a bought option it is
+gross. An indicative is not a firm quote. With a real quote, pass `QuoteReceived.price`, which is the signed gross price. Indicatives exist
 for covered calls and cash-secured puts only.
 
 ## One trade
 
-`ws.tradeRfq` runs one taker trade from RFQ to the order's end: quote choice, accept, verification of
-the served transaction, one submit. It uses `createRfqOnce` and `submitOrderOnce` below, so a lost
+`ws.tradeRfq` runs one taker trade from the RFQ to the end of the order. It chooses the quote,
+accepts it, verifies the served transaction and submits once. It uses `createRfqOnce` and `submitOrderOnce` below, so a lost
 reply never sends a command twice. Arguments are in the
 [web client guide](web-client-ts-sdk.md#11-one-trade-in-one-call).
 
@@ -114,11 +115,13 @@ switch (outcome.type) {
 }
 ```
 
-- `createRfqOnce` resolves with the `RfqCreated` message; use `created.rfq_id`. It resends a lost reply
-  with the same `request_id` while the RFQ could still be open, and the server answers a repeat with the
-  RFQ it already created (followed by its `RfqUpdate` `closed` if it ended), never a second RFQ.
-- `submitOrderOnce` never sends one order twice. A timeout, a disconnect or `delivery: "unknown"` turns
-  into a `GetOrderStatus` lookup, and every later call for that order only looks it up.
+- `createRfqOnce` resolves with the `RfqCreated` message. Use `created.rfq_id`. If a reply is lost,
+  it sends the request again with the same `request_id`, while the RFQ can still be open. The server
+  answers a repeat with the RFQ that it already created, never with a second RFQ. If that RFQ ended,
+  its `RfqUpdate` `closed` follows.
+- `submitOrderOnce` never sends one order twice. After a timeout, a disconnect or
+  `delivery: "unknown"`, it does a `GetOrderStatus` lookup. Every later call for that order only
+  does the lookup.
 - Neither an `orderUpdate` `failed` nor an `expired` or `unknown` status authorizes signing the order again.
   `failed` and `expired` prove it did not execute; pick another quote or open a new RFQ.
 - The SDK keeps this record in memory. After a process restart, read `GetMyActiveRfqs` and
@@ -162,8 +165,8 @@ Most agent bugs here are unit bugs.
 | `collateral`, premium totals | Atoms of the collateral mint: underlying for a covered call, quote otherwise |
 | `protocol_fees` | Basis points, per quote token |
 
-- `price` is gross. `net_price` is your side after the protocol fee: the receiver gets the gross
-  less the fee, the payer pays the gross or the fee when that is larger.
+- `price` is gross. `net_price` is your side after the protocol fee. The receiver gets the gross
+  minus the fee. The payer pays the gross, or the fee if the fee is larger.
 - A cash-secured put is sized in underlying atoms, not in quote. Convert a quote budget with
   `quoteAmountToQuantity`, then snap it to the size rule.
 - Amounts are decimal strings on the wire and in the SDK types. Do money math in `bigint`
@@ -174,7 +177,8 @@ Most agent bugs here are unit bugs.
 
 - HTTP replies carry `X-RateLimit-Limit`, `X-RateLimit-Remaining` and, on `429`, `Retry-After`.
 - `Welcome.rate_limits` lists the WebSocket budgets of the connection. The TS client paces its own
-  messages by them: a message over budget waits instead of being rejected or closing the socket.
-  The wallet budget is shared by all of a wallet's connections, so keep one connection per wallet.
+  messages by these budgets. A message over budget waits. The server does not reject it, and the
+  socket does not close. All connections of a wallet share the wallet budget. Thus, keep one
+  connection for each wallet.
 - Positions and RFQs arrive as events; do not poll them in a loop. Re-read on reconnect, which the SDK
   already does.

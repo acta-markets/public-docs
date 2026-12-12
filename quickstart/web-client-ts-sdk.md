@@ -1,6 +1,6 @@
 # Acta Web Client SDK (TypeScript)
 
-The TS SDK wraps the taker WebSocket protocol: auth, market and position queries, RFQs for packages of option legs, and sponsored transactions.
+The TS SDK wraps the taker WebSocket protocol. It covers auth, market and position queries, RFQs for packages of option legs, and sponsored transactions.
 
 Wire messages, errors and enums are in [`../reference/taker-api.md`](../reference/taker-api.md). SDK event callbacks mirror wire message names in lowerCamelCase. TypeScript types define the payloads.
 
@@ -10,7 +10,7 @@ Wire messages, errors and enums are in [`../reference/taker-api.md`](../referenc
 npm install @acta-markets/ts-sdk
 ```
 
-This guide covers version 0.12.0. It speaks WS protocol `1.0.0` and targets the program deployed to devnet and mainnet; both use the same program ID, and `GET /api/v1/venue` returns the authoritative `program_id`. Refer to opcodes and errors by name through the generated constants exported from `@acta-markets/ts-sdk` (`*_DISCRIMINATOR` for opcodes, `ACTA_CONTRACT_ERROR__*` for errors), not by number. The package README and changelog cover the vault builders.
+This guide covers version 0.12.0. It speaks WS protocol `1.0.0`. It targets the program deployed to devnet and mainnet. Both use the same program ID. `GET /api/v1/venue` returns the authoritative `program_id`. Refer to opcodes and errors by name, not by number. Use the generated constants exported from `@acta-markets/ts-sdk`: `*_DISCRIMINATOR` for opcodes, `ACTA_CONTRACT_ERROR__*` for errors. The package README and changelog cover the vault builders.
 
 The wire is closed. The client does not dispatch a frame that lacks a required field or carries an unknown enum value. A message whose type the SDK does not know is reported on the `unknownMessage` event. A value that may be absent is a nullable field. Wire addresses are validated when a frame is decoded. `server_now_at_ms` and `sent_at_ms` use milliseconds, and `expires_at` uses Unix seconds.
 
@@ -35,7 +35,7 @@ const authProvider = new WalletAuthProvider({
 
 Other providers: `KeypairAuthProvider` (Node, CI, bots; import from `@acta-markets/ts-sdk/ws/keypair`) and `CustomAuthProvider` (remote signer).
 
-**Frontend wallets (Phantom, Privy).** WS auth requires `signMessage` (ed25519 over the UTF-8 challenge). For sponsored-tx signing, `verifyAndSignTakerFill(...)` checks the served transaction against the accepted quote and then signs with `signMessage` (no `@solana/web3.js`) or with the wallet's `signTransaction` for its own transaction preview (step 8). If a wallet does not expose `signMessage`, use `CustomAuthProvider` with a backend signer. `ActaWsClient` validates the challenge format before it calls any auth provider. Raw clients can call `validateAuthChallenge` before signing.
+**Frontend wallets (Phantom, Privy).** WS auth requires `signMessage` (ed25519 over the UTF-8 challenge). For sponsored-tx signing, `verifyAndSignTakerFill(...)` checks the served transaction against the accepted quote. Then it signs with `signMessage` (no `@solana/web3.js`). It can also sign with the `signTransaction` of the wallet, which shows the transaction preview of the wallet (step 8). If a wallet does not expose `signMessage`, use `CustomAuthProvider` with a backend signer. `ActaWsClient` validates the challenge format before it calls any auth provider. Raw clients can call `validateAuthChallenge` before signing.
 
 ### 2. Connect
 
@@ -116,9 +116,15 @@ ws.on("chainEvent", (ev) => {
 });
 ```
 
-The client keeps `ws.state.positions` (a `Map` keyed by position PDA). It merges `Positions` responses and `PositionUpdated` pushes and applies a row only if its `revision` is newer than the stored one, so `positionUpdated` does not fire for duplicates or old rows. `comparePositionRevision(a, b)` from `@acta-markets/ts-sdk/ws` compares two revisions `(slot, transaction_index, instruction_index)` lexicographically; use it if you read raw `Positions` pages yourself. Switching the auth provider or logging out clears the cache. Each row carries `underlying_price`: `{ price, published_at }` with the trusted oracle price of the underlying in the quote token (`1e9`), or `null`. Use it with `side.terms` and `quantity` for the current value of a position.
+The client keeps `ws.state.positions` (a `Map` keyed by position PDA). It merges `Positions` responses and `PositionUpdated` pushes. It applies a row only if its `revision` is newer than the stored revision. Thus `positionUpdated` does not fire for duplicates or old rows. `comparePositionRevision(a, b)` from `@acta-markets/ts-sdk/ws` compares two revisions `(slot, transaction_index, instruction_index)` lexicographically. Use it if you read raw `Positions` pages yourself. A change of the auth provider, or a logout, clears the cache. Each row carries `underlying_price`. This is `{ price, published_at }` with the trusted oracle price of the underlying in the quote token (`1e9`), or `null`. Use it with `side.terms` and `quantity` for the current value of a position.
 
-A row's `side` is your side of the position: `{ terms, premium, premium_atoms, collateral }`. `state` is tagged by `type`: `open`, `funded`, `liquidated { settlement_price, received }` (the writer is paid as if exercised, the holder receives nothing), `settled { settlement }` with `settlement` `physical { settlement_price, is_otm, received }`, `not_exercised`, `cash` or `collar { settlement_price, zone, received }` (`zone`: `put`, `between`, `call`), or `terminal_pending { slot, outcome }` while the server seals a settlement the chain already made; `outcome` is `physical { is_otm }`, `not_exercised` (an unfunded in-the-money buy), `cash`, `collar` or `liquidated`.
+A row's `side` is your side of the position: `{ terms, premium, premium_atoms, collateral }`. `state` is tagged by `type`:
+
+- `open`.
+- `funded`.
+- `liquidated { settlement_price, received }`. The writer gets payment as if exercised. The holder receives nothing.
+- `settled { settlement }`. `settlement` is `physical { settlement_price, is_otm, received }`, `not_exercised`, `cash` or `collar { settlement_price, zone, received }` (`zone`: `put`, `between`, `call`).
+- `terminal_pending { slot, outcome }`, while the server seals a settlement that the chain already made. `outcome` is `physical { is_otm }`, `not_exercised` (an unfunded in-the-money buy), `cash`, `collar` or `liquidated`.
 
 Subscriptions restore on reconnect.
 
@@ -133,7 +139,7 @@ ws.on("marketDescriptors", (descriptors) => { /* cache these */ });
 ws.getMarketDescriptors(); // tradable markets only
 ```
 
-Each market and descriptor carries `shapes`, what the pair allows on that market: single physical options, collars, and cash packages within `cash` (`none`, or `min_legs..max_legs` legs and `max_ratio`). `settlement_price` is `null` until the market settles. Offer the user only packages that `shapesAdmit(market.shapes, terms)` accepts.
+Each market and descriptor carries `shapes`. `shapes` tells what the pair allows on that market: single physical options, collars, and cash packages within `cash`. `cash` is `none`, or `min_legs..max_legs` legs and `max_ratio`. `settlement_price` is `null` until the market settles. Offer the user only packages that `shapesAdmit(market.shapes, terms)` accepts.
 
 To list positions, pass the full filter message. `ALL_POSITIONS` selects everything:
 
@@ -150,9 +156,9 @@ ws.getPositions(ALL_POSITIONS);
 
 **Prerequisite:** call `getMarketDescriptors()` and wait for the `marketDescriptors` event before `createRfq`. The SDK validates `quantity` against the market's `size_rule` (`min_size <= quantity <= max_size`, `(quantity - min_size) % step === 0`). Local failures throw before send. A missing server-side rule returns `missing_size_rule_for_underlying_mint`.
 
-`quantity` is always in underlying atoms, for every package. Convert a quote-token budget to quote atoms (`amount * 10^quote_decimals`), then use the integer floor-and-step calculation in [Quantity and collateral by product](../reference/ws-common.md#quantity-and-collateral-by-product), with the quote your side locks per unit (`previewFill` below). `quoteAmountToQuantity` rounds to the nearest atom and does not apply `size_rule`; its result is not a budget-safe RFQ quantity.
+`quantity` is always in underlying atoms, for every package. Convert a quote-token budget to quote atoms (`amount * 10^quote_decimals`). Then use the integer floor-and-step calculation in [Quantity and collateral by product](../reference/ws-common.md#quantity-and-collateral-by-product). Use the quote that your side locks per unit (`previewFill` below). `quoteAmountToQuantity` rounds to the nearest atom and does not apply `size_rule`. Its result is not a budget-safe RFQ quantity.
 
-`terms` is the package you get: a `settlement` and one to four legs `{ kind, strike, ratio }`, a positive `ratio` meaning you are long the leg. Build it with the constructors; each returns canonical wire `terms` and throws on a package the program would refuse:
+`terms` is the package that you get: a `settlement` and one to four legs `{ kind, strike, ratio }`. A positive `ratio` means that you are long the leg. Build `terms` with the constructors. Each constructor returns canonical wire `terms`. It throws on a package that the program refuses:
 
 ```typescript
 import { coveredCall, buyCall, collar, putSpread, ironCondor, sell } from "@acta-markets/ts-sdk/ws";
@@ -186,13 +192,13 @@ sell(ironCondor(120_000_000_000n, 130_000_000_000n, 160_000_000_000n, 170_000_00
 
 Every leg strike must be a multiple of the underlying's `strike_tick` (`1e9`-scaled; read it from `TokenInfo.role`).
 
-`createRfq` takes the `RfqRequest` message and resolves with the `RfqCreated` message; `rfq_id` on it is the server's id for the RFQ, and `request_id` only correlates. It rejects with `ActaWsRequestError` on a `Reply` `error`, a timeout or a disconnect. Repeating the same `request_id` creates nothing new: the server returns the same `RfqCreated`, followed by `RfqUpdate` `closed` if the RFQ already ended. `createRfqOnce` owns the id and resends a lost reply while the RFQ could still be open. The RFQ TTL is your `timeout_seconds`, which must be within the venue range `min_rfq_timeout_seconds` .. `max_rfq_timeout_seconds` from `GET /api/v1/venue`.
+`createRfq` takes the `RfqRequest` message and resolves with the `RfqCreated` message. Its `rfq_id` is the id of the RFQ on the server. `request_id` only matches the reply to the request. `createRfq` rejects with `ActaWsRequestError` on a `Reply` `error`, a timeout or a disconnect. If you send the same `request_id` again, the server creates nothing new. It returns the same `RfqCreated`. If the RFQ already ended, `RfqUpdate` `closed` follows. `createRfqOnce` owns the id. If a reply is lost, it sends the request again while the RFQ can still be open. The RFQ TTL is your `timeout_seconds`. It must be within the venue range `min_rfq_timeout_seconds` .. `max_rfq_timeout_seconds` from `GET /api/v1/venue`.
 
-For a single physical option `order_options` is `{ type: "ladder", strikes }`, a strike ladder of the same kind and side whose first strike is yours; for every other package it is `{ type: "exact" }`. `orderPackages(rfq.order_options, rfq.terms)` unfolds it into the packages makers may quote.
+For a single physical option, `order_options` is `{ type: "ladder", strikes }`. This is a strike ladder of the same kind and side. Its first strike is your strike. For every other package, it is `{ type: "exact" }`. `orderPackages(rfq.order_options, rfq.terms)` expands it into the packages that makers can quote.
 
 ### Describing a package
 
-`describe(terms, premium)` names a package from the side that holds `terms` and draws its P&L per unit at a fixing, premium included (`premium` positive when paid, negative when received). `previewFill` gives the program's premium split and your side's lock for a fill, with the contract's rounding, before any server call:
+`describe(terms, premium)` names a package from the side that holds `terms`. It draws its P&L per unit at a fixing, premium included. `premium` is positive when paid, and negative when received. `previewFill` gives the premium split of the program and the lock of your side for a fill. It uses the rounding of the contract, and needs no server call:
 
 ```typescript
 import { describe, previewFill, sell, putSpread } from "@acta-markets/ts-sdk/ws";
@@ -216,11 +222,11 @@ const preview = previewFill({
 // preview.premium { grossAtoms, feeAtoms, netAtoms }, preview.collateral { asset, atoms }
 ```
 
-A single option pays `min(premium_fee, volume_fee)`; a cash package or collar pays the volume fee. A cash package goes Open -> Settled: at expiry the payoff moves between the two sides' locks, and the settled row says what your side `received`.
+A single option pays `min(premium_fee, volume_fee)`. A cash package or collar pays the volume fee. A cash package goes Open -> Settled. At expiry, the payoff moves between the locks of the two sides. The settled row tells what your side `received`.
 
 ### Buying options
 
-A package you hold, such as `buyCall(...)` or `collar(...)`'s call side for a quote holder, is written by a maker from its Maker PDA custody or by a vault from its collateral leg; only makers with enough custody receive the RFQ. If no maker can receive it, the RFQ closes at once with `reason: "no_eligible_makers"`.
+Someone writes a package that you hold, for example `buyCall(...)` or the call side of `collar(...)` for a quote holder. A maker writes it from its Maker PDA custody. A vault writes it from its collateral leg. Only makers with enough custody receive the RFQ. If no maker can receive it, the RFQ closes at once with `reason: "no_eligible_makers"`.
 
 ```typescript
 await ws.createRfq({
@@ -234,7 +240,7 @@ await ws.createRfq({
 
 Accept and sign as for a sell: `verifyAndSignTakerFill` derives your side from the terms and the signed price and refuses a fill whose terms or amounts differ. You pay the gross premium in the quote mint and become the position `holder`; the maker is the `writer`.
 
-A bought single option is exercised by depositing the settlement amount (quote for a call, underlying for a put) strictly before `expiry_ts`. You sign and pay for this transaction yourself:
+To exercise a bought single option, deposit the settlement amount strictly before `expiry_ts`. The amount is quote for a call, and underlying for a put. You sign and pay for this transaction yourself:
 
 ```typescript
 import { fetchMarket, fetchPosition } from "@acta-markets/ts-sdk";
@@ -249,11 +255,11 @@ const { ixs } = await flows.buildDepositFundsIxs({
 });
 ```
 
-Until `expiry_ts` you can take the deposit back with `flows.buildWithdrawFundsIxs` (same arguments); the position is open again and can be funded again. Native SOL comes back wrapped.
+Until `expiry_ts`, you can take the deposit back with `flows.buildWithdrawFundsIxs` (same arguments). The position is then open again, and you can fund it again. Native SOL comes back wrapped.
 
-To fund several bought positions of one wallet, `flows.buildDepositFundsBatchIxs({ programId, payer, owner, items: [{ position, market }] })` returns `transactions`, each a set of instructions for one transaction (up to nine deposits, fewer across markets), and `deposits` with each `positionPda` and `amount`. Sign the transactions together with `signAllTransactions`; each lands on its own.
+To fund several bought positions of one wallet, use `flows.buildDepositFundsBatchIxs({ programId, payer, owner, items: [{ position, market }] })`. It returns `transactions` and `deposits`. Each item of `transactions` is a set of instructions for one transaction: up to nine deposits, fewer across markets. `deposits` holds each `positionPda` and `amount`. Sign the transactions together with `signAllTransactions`. Each transaction lands on its own.
 
-Without a deposit all collateral returns to the writer at expiry, also in the money; the position settles as `not_exercised`. A cash package needs no deposit and settles in cash. A collar's call side may top up the difference to `K2` with the same deposit flow, any time before settlement, to take the underlying instead of its value. While the chain has settled a position and the server has not sealed that slot, its state is `terminal_pending { slot, outcome }`; show it, but do not count it.
+Without a deposit, all collateral returns to the writer at expiry, also in the money. The position settles as `not_exercised`. A cash package needs no deposit and settles in cash. The call side of a collar can add the difference to `K2` with the same deposit flow, at any time before settlement. Then it takes the underlying, not its value. The chain can settle a position before the server seals that slot. In that period, the state is `terminal_pending { slot, outcome }`. Show it, but do not count it.
 
 ### 7. Cancel RFQ
 
@@ -264,13 +270,13 @@ await ws.cancelRfq(rfqId); // resolves on Reply accepted, rejects on Reply error
 
 ### 8. Accept quote and sign
 
-`verifyAndSignTakerFill` rebuilds the fill from the accepted quote and the RFQ's terms and calls the wallet only if the served transaction matches. It checks:
+`verifyAndSignTakerFill` builds the fill again from the accepted quote and the terms of the RFQ. It calls the wallet only if the served transaction matches. It checks:
 
 - the configured program and chain, and the market PDA;
 - the order ID recomputed from the quote, quantity and taker (it must equal `quote.order_id`);
 - the maker's Ed25519 signature over that order ID right before the open instruction;
-- the open instruction with the quoted terms, quantity, price, validity and nonce (a cash package or collar opens with the legs and payer the program will store);
-- the ATA creates and, for a written call or your collar on wSOL, a wrap of at most the collateral;
+- the open instruction with the quoted terms, quantity, price, validity and nonce. A cash package or collar opens with the legs and payer that the program stores;
+- the ATA creates. For a written call or your collar on wSOL, also a wrap of at most the collateral;
 - the keeper as fee payer in slot 0, which is not the taker;
 - no other signers or instructions, and a compute budget within `bounds`.
 
@@ -279,7 +285,7 @@ A mismatch throws `VaultIntentError` and nothing is signed.
 Inputs the helper needs:
 
 - `keeper`: the canonical `GlobalConfig.hotAuthority` address. Read it once from chain.
-- `makerVault`: `await fetchMakerVault(rpc, quote.maker_owner)`, which is a decoded `Vault` when the quote's maker is a vault PDA and `null` for an ordinary maker. A vault maker needs the account; without it the fill is verified as an ordinary maker's. On a buy from a vault the helper checks `OpenPositionForVaultWriter` (or `OpenStructureForVaultWriter`) with holder byte `1`: your wallet signs and pays from its quote ATA, and the vault delegate's Ed25519 check covers only the order id.
+- `makerVault`: `await fetchMakerVault(rpc, quote.maker_owner)`. This is a decoded `Vault` when the maker of the quote is a vault PDA. It is `null` for an ordinary maker. A vault maker needs the account. Without it, the helper verifies the fill as a fill of an ordinary maker. On a buy from a vault, the helper checks `OpenPositionForVaultWriter` (or `OpenStructureForVaultWriter`) with holder byte `1`. Your wallet signs and pays from its quote ATA. The Ed25519 check of the vault delegate covers only the order id.
 - `rfq`: a `TakerFillRfq`: `rfq_id`, `market_descriptor` (the descriptor's `market_descriptor`), `terms`, `quantity` and `order_options` from the RFQ, plus `underlying_decimals` and `quote_decimals` from the descriptor.
 - `tables`: address lookup tables, `{}` for sponsored fills.
 
@@ -357,13 +363,13 @@ try {
 }
 ```
 
-`acceptQuote` resolves on `Reply` `accepted` and rejects with `ActaWsRequestError` on a `Reply` `error`, a timeout or a disconnect; `SponsoredTxToSign` may arrive before or after the receipt. `submitOrderOnce` above applies the following rules for you. A rejected `submitSignedSponsoredTx` carries `err.delivery`. `not_forwarded` means this attempt was not sent; if every attempt for the order returned it, retrying or choosing another quote is safe. `unknown`, or a timeout or disconnect (`delivery` `not_applicable`, `err.kind` `timeout` or `disconnected`), means it may have been sent: query `GetOrderStatus` before signing or submitting anything for that RFQ. `lastValidBlockHeight` is the block height the served transaction's blockhash is valid through.
+`acceptQuote` resolves on `Reply` `accepted`. It rejects with `ActaWsRequestError` on a `Reply` `error`, a timeout or a disconnect. `SponsoredTxToSign` can arrive before or after the receipt. `submitOrderOnce` above applies the following rules for you. A rejected `submitSignedSponsoredTx` carries `err.delivery`. `not_forwarded` means that the client did not send this attempt. If every attempt for the order returned it, you can safely retry or choose another quote. Some results mean that the attempt was possibly sent: `unknown`, a timeout or a disconnect (`delivery` `not_applicable`, `err.kind` `timeout` or `disconnected`). Then query `GetOrderStatus` before you sign or submit anything for that RFQ. `lastValidBlockHeight` is the last block height at which the blockhash of the served transaction is valid.
 
 `verifyAndSignTakerFill` fills signature slot 1, the taker's slot. The keeper pays fees and signs slot 0, for ordinary and vault makers alike.
 
 `orderIdHex` is the application's selected order. If the wallet, connection or selection changes during signing, discard that result. Track the sent state before submitting and use the recovery rules below when the result is uncertain.
 
-**Browser wallets.** To show the wallet's own transaction preview and simulation, pass `signer: { signTransaction: async (wire) => (await wallet.signTransaction(VersionedTransaction.deserialize(wire))).serialize() }`. The SDK verifies the transaction before the wallet sees it and verifies what the wallet returns again (a wallet that reorders account keys passes; one that adds or changes instructions does not). Never call `wallet.signTransaction` on a served transaction directly. `@solana/web3.js` is needed only for that UX path. It is the wallet adapter's own dependency, not the SDK's.
+**Browser wallets.** To show the wallet's own transaction preview and simulation, pass `signer: { signTransaction: async (wire) => (await wallet.signTransaction(VersionedTransaction.deserialize(wire))).serialize() }`. The SDK verifies the transaction before the wallet sees it. It verifies again what the wallet returns. A wallet that reorders account keys passes. A wallet that adds or changes instructions does not pass. Never call `wallet.signTransaction` on a served transaction directly. `@solana/web3.js` is needed only for that UX path. It is the wallet adapter's own dependency, not the SDK's.
 
 ### 9. Track order status
 
@@ -393,7 +399,7 @@ ws.on("rfqUpdate", ({ rfq_id, rfq_version, state }) => {
 
 Persist the selected `rfq_id`, maker, `order_id`, auth session and whether `SubmitSignedSponsoredTx` was sent, scoped to the wallet and backend. Keep them across reconnect and page reload, separately from the browsing cache. Do not persist signed transaction payloads for replay.
 
-After a successful resume of the same auth session, reconcile with `GetMyActiveRfqs`. If the same order is still `pending_signature`, repeat only that exact `AcceptQuote` to retrieve its signing payload, and respect the original signature deadline. If it is `enqueued`, or the transaction was already sent, query `GetOrderStatus` instead of signing or submitting again.
+After a successful resume of the same auth session, reconcile with `GetMyActiveRfqs`. If the same order is still `pending_signature`, repeat only that exact `AcceptQuote` to get its signing payload again. Obey the original signature deadline. If it is `enqueued`, or the transaction was already sent, query `GetOrderStatus` instead of signing or submitting again.
 
 ```typescript
 ws.on("orderStatus", ({ order_id, state }) => {
@@ -418,9 +424,15 @@ An `orderUpdate` `failed` ends the order: it was not forwarded, or its transacti
 
 ### 11. One trade in one call
 
-`ws.tradeRfq` runs steps 6 to 9 for one trade: it creates the RFQ, picks a quote, accepts it, verifies
-and signs the served transaction with `verifyAndSignTakerFill`, submits it once with
-`submitOrderOnce`, and waits for the order's end. Every argument is required.
+`ws.tradeRfq` runs steps 6 to 9 for one trade. It does these steps:
+
+1. It creates the RFQ.
+2. It picks a quote and accepts it.
+3. It verifies and signs the served transaction with `verifyAndSignTakerFill`.
+4. It submits the transaction once with `submitOrderOnce`.
+5. It waits for the end of the order.
+
+Every argument is required.
 
 ```typescript
 import { fetchMakerVault } from "@acta-markets/ts-sdk/chain";
@@ -438,10 +450,10 @@ const outcome = await ws.tradeRfq({
 });
 ```
 
-`selection` is `best` (after the first acceptable quote, wait `settleMs`, then take the best price) or
-`pick` (your callback gets the live quotes on every change and returns `take`, `wait` or `decline`).
-`lookupTables(txBase64)` resolves the lookup tables the served transaction names
-(`servedLookupTableKeys`).
+`selection` is `best` or `pick`. With `best`, the client waits `settleMs` after the first acceptable
+quote, then takes the best price. With `pick`, your callback gets the live quotes on every change
+and returns `take`, `wait` or `decline`. `lookupTables(txBase64)` resolves the lookup tables that
+the served transaction names (`servedLookupTableKeys`).
 
 The outcome has three kinds:
 
@@ -451,9 +463,9 @@ The outcome has three kinds:
 | `not_traded` | Nothing executed; `reason.type` says why (`no_acceptable_quote`, `selection_failed`, `rfq_closed`, `released`, `order_failed`, `refused`, `verification_failed`, `not_signed`, `not_served`, `no_response`, `aborted`, `expired`). `order_failed` is `OrderUpdate` `failed` |
 | `unknown` | The signed transaction was submitted and neither `confirmed` nor `failed` arrived (timeout, disconnect, abort) |
 
-`transaction` is `{ type: "reported", signature }` once `OrderUpdate` `submitted` carried the
-signature, otherwise `{ type: "unreported" }`. When the trade gives up before submit it sends
-`CancelRfq`; after a disconnect the cancel cannot reach the server and the RFQ expires after
+`transaction` is `{ type: "reported", signature }` after `OrderUpdate` `submitted` carried the
+signature. Otherwise it is `{ type: "unreported" }`. If the trade stops before submit, it sends
+`CancelRfq`. After a disconnect, the cancel cannot get to the server, and the RFQ expires after
 `timeoutSeconds`. A throwing `acceptable` or `pick` callback ends in `selection_failed`. `tradeRfq`
 throws only when the RFQ request itself is invalid or the session is not authenticated.
 
@@ -467,14 +479,14 @@ if (outcome.type === "unknown") {
 }
 ```
 
-`tradeRfq` keeps its state in memory and does not survive a page reload; persist the order as in
-step 10 if you need that.
+`tradeRfq` keeps its state in memory. A page reload deletes this state. If you must keep it, persist
+the order as in step 10.
 
 ---
 
 ## Standing orders
 
-A standing order sells covered calls or cash-secured puts from an escrow, once a day, without a session (see [Standing orders](../reference/protocol-flow.md#standing-orders)). The calls build instructions for the owner's wallet to sign; send them with your usual transaction pipeline.
+A standing order sells covered calls or cash-secured puts from an escrow, once a day, without a session. See [Standing orders](../reference/protocol-flow.md#standing-orders). The calls build instructions for the wallet of the owner to sign. Send them with your usual transaction pipeline.
 
 ```ts
 import { chain } from "@acta-markets/ts-sdk";
@@ -499,7 +511,15 @@ await chain.buildUpdateStandingOrderIx({ authority: owner, order, ...chain.curre
 await chain.buildCloseStandingOrderIx({ owner, order, pair });
 ```
 
-`fetchStandingOrderView` returns the terms, `paused`, both escrow balances, the occupied position slots, `sale` (the side, strike and whole lots it would sell now) and `livePremium`, the net premium of its positions still on chain. `fetchAuctionWindow` reads the window; `auctionState(window, now)` says whether the window is open now (`frozen`; orders are no longer locked in it) and when the next window starts (`nextCutoff`). The server reads the escrows one hour before that start.
+`fetchStandingOrderView` returns these items:
+
+- the terms and `paused`;
+- both escrow balances;
+- the occupied position slots;
+- `sale`: the side, strike and whole lots that it sells if it sells now;
+- `livePremium`: the net premium of its positions that are still on chain.
+
+`fetchAuctionWindow` reads the window. `auctionState(window, now)` tells if the window is open now (`frozen`; orders are no longer locked in it). It also tells when the next window starts (`nextCutoff`). The server reads the escrows one hour before that start.
 
 ## Connection management
 
@@ -552,7 +572,7 @@ ws.on("reply", ({ request_id, result }) => {
 });
 ```
 
-A frame the client drops unwritten (queued before `Welcome`, waiting for the rate limit when the socket drops, or sent to a socket that is not open) is never lost silently: its request promise rejects with `ActaWsRequestError` kind `not_sent` (action `retry`, nothing reached the server), and any other frame is emitted as `notSent`:
+The client can drop a frame without writing it. This occurs when the frame is in the queue before `Welcome`, waits for the rate limit when the socket drops, or goes to a socket that is not open. Such a frame is never lost silently. If the frame has a request promise, the promise rejects with `ActaWsRequestError` kind `not_sent` (action `retry`, nothing got to the server). The client emits any other frame as `notSent`:
 
 ```typescript
 ws.on("notSent", (message) => {
@@ -560,7 +580,7 @@ ws.on("notSent", (message) => {
 });
 ```
 
-`CancelRfq`, `CancelQuote` and `CancelAllQuotes` skip the client's rate pacer and go out ahead of messages waiting for the rate limit.
+`CancelRfq`, `CancelQuote` and `CancelAllQuotes` skip the rate pacer of the client. They go out before messages that wait for the rate limit.
 
 Every query has two forms. `getMarkets()`, `getPositions(args)`, `getOrderStatus(id)` and the rest return a `request_id`; match it against `msg.request_id` on the response event. The `Async` form (`getMarketsAsync()`, `getPositionsAsync(args)`, `getMyCapsAsync()`, …) returns a promise of the whole response, all pages included, and rejects with `ActaWsRequestError`.
 
@@ -574,15 +594,15 @@ Error codes and `failed` order reasons: [taker-api.md](../reference/taker-api.md
 - **Token caps.** `getTokenCaps(includeMarkets)` -> `tokenCaps` event. The flag is required and the server ignores it. The response carries `tokens`, `markets`, `quotes` and `quote_liabilities`, all always present. Schema: [taker-api.md](../reference/taker-api.md#token-caps) and [caps.md](../reference/caps.md).
 - **Earn summary.** `getEarnSummary()` -> `earnSummary` event. APR range (`apr` is `{ min, max }` or `null`) and capacity per asset for landing pages.
 - **Market price snapshot.** `getTokenMarketsInfo(underlyingMint)` -> `tokenMarketsInfo` returns backend `reference_price`, size rules, decimals and indicative premiums together. See [TokenMarketsInfo](../reference/taker-api.md#tokenmarketsinfo). Correlate the response with the returned request ID and the mint you requested; the response does not echo the mint. Refresh while the view is active; the Acta web app uses 30 seconds.
-- **Indicative prices.** `getIndicativePrices({ market_pda, kind, side })` -> `indicativePrices` event. Single physical options only, `kind` `call` or `put`, per taker `side`: each strike's `price` is the median maker price (a price, or `null`), net of the protocol fee for `sell` and the gross price paid for `buy`. Non-binding UI reference prices; the server refreshes roughly every 30s.
+- **Indicative prices.** `getIndicativePrices({ market_pda, kind, side })` -> `indicativePrices` event. Single physical options only, `kind` `call` or `put`, for each taker `side`. The `price` of each strike is the median maker price (a price, or `null`). For `sell`, it is net of the protocol fee. For `buy`, it is the gross price paid. These are UI reference prices and do not bind anyone. The server refreshes them approximately every 30s.
 - **Expiries.** `getExpiries({ underlying_mint, quote_mint })` takes `{ type: "all" }` or `{ type: "only", value }` for each filter.
 - **APR inputs.** Use spot and indicative premium from the same `TokenMarketsInfo` response. Suppress the preview when the price is unavailable or the indicative `freshness` is not `fresh`. Clear cached metadata after a failed refresh or disconnect. Pyth credentials belong on the backend, not in browser code.
-- **APR and APY helper.** `computeApyFromScaledPrices({ underlyingAmount, grossPremiumPerUnit1e9, spotPrice1e9, secondsToExpiry })` from `@acta-markets/ts-sdk/ws` returns `{ premiumNotional, collateralNotional, termYield, apr, apy }`. `spotPrice1e9` is required: collateral is valued at spot for calls and puts. `computeApyFromAmounts({ underlyingAmount, premiumPerUnderlying, spotPrice, secondsToExpiry })` takes human units. For the market preview, pass the `sell` side `best_price` as `grossPremiumPerUnit1e9`: the backend already nets the protocol fee out of it. Do not subtract the fee a second time.
+- **APR and APY helper.** `computeApyFromScaledPrices({ underlyingAmount, grossPremiumPerUnit1e9, spotPrice1e9, secondsToExpiry })` from `@acta-markets/ts-sdk/ws` returns `{ premiumNotional, collateralNotional, termYield, apr, apy }`. `spotPrice1e9` is required. For calls and puts, the helper values collateral at spot. `computeApyFromAmounts({ underlyingAmount, premiumPerUnderlying, spotPrice, secondsToExpiry })` takes human units. For the market preview, pass the `sell` side `best_price` as `grossPremiumPerUnit1e9`. The backend already removed the protocol fee from it. Do not subtract the fee a second time.
 - **Fill premium.** `totalPremiumQuoteAtoms(price, quantity, underlyingDecimals, quoteDecimals)` returns the gross premium in quote atoms as a `bigint`, rounded as the contract rounds it. What you paid (fee included) or received is `premium_atoms` on the position row.
 - **Nonces.** `generateNonce()` from `@acta-markets/ts-sdk/ws` returns a fresh `bigint` nonce for signed orders.
 - **Program events.** `decodeActaEventsFromLogsScoped(logs, programId)` from `@acta-markets/ts-sdk` decodes only events emitted by that program.
 - **Instruction builders.** Builders in `@acta-markets/ts-sdk/chain` that resolve a mint's token program need `tokenProgram` or `rpc`. With neither they throw.
-- **Vault catalog.** An authenticated session subscribed to `vaults` receives `vaultCatalogChanged` (`{ vault_pda }`) when a vault is created, re-delegated or closed, and `vaultProjectionAdvanced` when a vault's state changes. Neither is replayed. Re-list vaults with `GET /api/v1/vaults` (or reload `/api/v1/vaults/{pda}`) on them and after every `authenticated`.
+- **Vault catalog.** An authenticated session subscribed to `vaults` receives two events. It receives `vaultCatalogChanged` (`{ vault_pda }`) when a vault is created, re-delegated or closed. It receives `vaultProjectionAdvanced` when the state of a vault changes. The server does not send either event again. On these events, and after every `authenticated`, list vaults again with `GET /api/v1/vaults` (or reload `/api/v1/vaults/{pda}`).
 
 ---
 

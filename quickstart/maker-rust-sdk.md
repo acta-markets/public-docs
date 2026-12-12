@@ -15,7 +15,7 @@ For JSON-layer integrations, see [`maker-quickstart.md`](maker-quickstart.md). M
 acta-maker-sdk = { version = "0.15.0", features = ["ws-client"] }
 ```
 
-The SDK speaks WS protocol `1.0.0` (`WS_PROTOCOL_VERSION`). The wire is closed: every field is present, a value that may be absent is a nullable field, and decoding rejects unknown message types, error codes, enum values and missing fields. This guide covers ordinary makers; vault operators use the `vault` feature, see the [vault operator guide](vault-operator-guide.md).
+The SDK speaks WS protocol `1.0.0` (`WS_PROTOCOL_VERSION`). The wire is closed. Every field is present. A value that can be absent is a nullable field. Decoding rejects unknown message types, error codes, enum values and missing fields. This guide is for ordinary makers. Vault operators use the `vault` feature. See the [vault operator guide](vault-operator-guide.md).
 
 Quote-only integrations need `ws-client`. `chain` adds Solana instruction builders; `chain-rpc` adds on-chain reads; `http` adds the read-only HTTP client; `vault` adds `chain::vault` and the vault operator client and implies `ws-client` and `chain`.
 
@@ -71,24 +71,24 @@ let data_client = MakerDataClient::spawn(data_config)?;
 
 `on_disconnect` is `CancelQuotes` or `KeepQuotes`. With `CancelQuotes` the server cancels the connection's active and retained non-winning quotes on disconnect. Selected/executing orders remain obligations. With `KeepQuotes` resting quotes stay live while the maker is offline. Use the same `hello` for the data client; it owns no quotes.
 
-The signer is an `Arc<dyn SignerLike + Send + Sync>`. It signs the auth challenge with the registered key; the fourth argument is the maker owner as an `Address32`, required even when the owner key signs. Pass that same owner to every quote's `.sign(owner, signer)`. `ManagedWsConfig::new_async(url, hello, signer, owner)` takes an `AsyncSignerLike` for HSM- or KMS-backed keys. `BytesSigner` holds an ed25519 keypair in memory and zeroes it on drop.
+The signer is an `Arc<dyn SignerLike + Send + Sync>`. It signs the auth challenge with the registered key. The fourth argument is the maker owner as an `Address32`. This argument is required, also when the owner key signs. Pass that same owner to every quote's `.sign(owner, signer)`. `ManagedWsConfig::new_async(url, hello, signer, owner)` takes an `AsyncSignerLike` for HSM- or KMS-backed keys. `BytesSigner` holds an ed25519 keypair in memory and zeroes it on drop.
 
-`low_latency()` uses 2 s ping/pong deadlines, a 1 s write timeout and a larger command buffer. The inbound ring holds 4096 messages by default. The default gap policy is `EndpointDefault`: reconnect on inbound gaps for Quote, surface them for Data. `low_latency()` selects `Reconnect` on either endpoint. A gap on the quote endpoint therefore reconnects, and with `CancelQuotes` the disconnect removes the connection's active and retained non-winning quotes (selected/executing orders survive); keep the receiver draining.
+`low_latency()` uses 2 s ping/pong deadlines, a 1 s write timeout and a larger command buffer. The inbound ring holds 4096 messages by default. The default gap policy is `EndpointDefault`. On an inbound gap, Quote reconnects and Data shows the gap. `low_latency()` selects `Reconnect` on either endpoint. Thus a gap on the quote endpoint causes a reconnect. With `CancelQuotes`, the disconnect removes the active and retained non-winning quotes of the connection. Selected and executing orders stay. Keep the receiver draining.
 
 Readiness reads depend on the endpoint:
 
-- Quote: `GetSubscriptions`, then `Unsubscribe` for channels the server holds and the client does not want, then `Subscribe` with the desired target and a wait for its `Reply` `subscribed`. After that it reads `GetActiveRfqs` and `GetMyQuotes { scope: Live }`. Both live reads follow continuation pages before the session reports Ready. A page that claims more rows without a cursor row fails recovery.
+- Quote: `GetSubscriptions`. Then `Unsubscribe` for channels that the server holds and the client does not want. Then `Subscribe` with the desired target, and a wait for its `Reply` `subscribed`. After that it reads `GetActiveRfqs` and `GetMyQuotes { scope: Live }`. Both live reads follow continuation pages before the session reports Ready. A page that claims more rows without a cursor row fails recovery.
 - Data: `GetMmSummary`.
 
 `initial_subscribe` seeds the desired subscription target; its `request_id` is not sent on the wire, and recovery uses fresh request IDs. Dynamic subscription changes update the desired target after acknowledgement.
 
-Resume can restore a server-side mint scope. The SDK sends `Subscribe` with both mint lists, including empty lists, to replace it with its local target. `Ready` identifies a connection epoch whose required reads completed; the strategy must consume them and reconcile its own unresolved orders before resuming risk-taking. These reads are not an atomic execution snapshot.
+Resume can restore a server-side mint scope. The SDK sends `Subscribe` with both mint lists, including empty lists, to replace it with its local target. `Ready` identifies a connection epoch whose required reads are complete. The strategy must consume these reads. Then it must reconcile its own unresolved orders. Only after that can it take risk again. These reads are not an atomic execution snapshot.
 
 ---
 
 ## Quoting
 
-After applying recovery, retain that `recovery_epoch: u64` with the strategy state and build quotes from its `RfqBroadcast`. `quote_client.bind_rfq(rfq).await` returns an `RfqBinding`: it verifies the market PDA and terms under `ACTA_PROGRAM_ID` (the same on devnet and mainnet) and carries the market's mint decimals from the session's token cache. An unknown mint refreshes `GetTokens` once; a mint the venue does not list is `BindRfqError::UnknownMint`. Skip the RFQ on any `bind_rfq` error:
+After you apply recovery, keep that `recovery_epoch: u64` with the strategy state. Build quotes from its `RfqBroadcast`. `quote_client.bind_rfq(rfq).await` returns an `RfqBinding`. The binding verifies the market PDA and terms under `ACTA_PROGRAM_ID` (the same on devnet and mainnet). It carries the mint decimals of the market from the token cache of the session. An unknown mint causes one `GetTokens` refresh. A mint that the venue does not list gives `BindRfqError::UnknownMint`. Skip the RFQ on any `bind_rfq` error:
 
 ```rust
 use std::time::Duration;
@@ -122,17 +122,28 @@ let quote = match binding
 quote_client.quote_in_epoch(quote, recovery_epoch).await?;
 ```
 
-`binding.quote(window, price, valid_until, nonce)` takes every input the order needs; `.sign(maker_owner, signer)` puts the owner into the preimage, also when the owner key signs, and checks the window at the signing clock: `valid_until` at least `now + min_quote_validity_seconds`, not after the market's expiry, and `valid_until − settlement_buffer_seconds` after now, or on a standing-order RFQ after `window_end` and no later than `handout_end` (`QuoteBuildError::ValidUntilTooSoon`, `ValidUntilAfterMarketExpiry`, `ValidUntilWithinSettlementBuffer`, `ValidUntilAfterHandoutEnd`). `QuoteWindow` comes from the `Venue` (`http` feature) or the session's `Welcome`, or is built from its two `Duration` fields. `sign_with_async_signer(maker_owner, signer)` takes an `AsyncSignerLike`; a vault operator's `client.sign_quote(&builder)` signs with the vault PDA as owner.
+`binding.quote(window, price, valid_until, nonce)` takes every input that the order needs. `.sign(maker_owner, signer)` puts the owner into the preimage, also when the owner key signs. It also checks the window at the signing clock:
+
+- `valid_until` is at least `now + min_quote_validity_seconds`.
+- `valid_until` is not after the expiry of the market.
+- `valid_until − settlement_buffer_seconds` is after now. On a standing-order RFQ, `valid_until` is after `window_end` and no later than `handout_end`.
+
+The errors are `QuoteBuildError::ValidUntilTooSoon`, `ValidUntilAfterMarketExpiry`, `ValidUntilWithinSettlementBuffer` and `ValidUntilAfterHandoutEnd`. `QuoteWindow` comes from the `Venue` (`http` feature) or the `Welcome` of the session. You can also build it from its two `Duration` fields. `sign_with_async_signer(maker_owner, signer)` takes an `AsyncSignerLike`. The `client.sign_quote(&builder)` of a vault operator signs with the vault PDA as owner.
 
 On a bare `WsClient` bind by hand: `RfqBinding::from_broadcast(rfq, decimals)?`, with `TokenDecimals { underlying, quote }` from `GetTokens` or `MarketDecimals`. `from_broadcast_for_program` binds to a different locally configured deployment; never take that program ID from the RFQ.
 
 `DEVNET_API`, `DEVNET_WS`, `MAINNET_API` and `MAINNET_WS` are the public origins.
 
-The builder takes the quote's `terms` from the RFQ and maps them and the signed price onto holder, writer, payer and the order layout (`Terms::open`): 182 bytes for a single physical option, 224 for a cash package or collar. It refuses a price the program would not open with `QuoteBuildError::Terms`, and a nonzero price whose premium on the quantity rounds to zero atoms with `QuoteBuildError::PremiumRoundsToZero` (the server rejects that quote). For a single physical option, `.terms(option)` quotes another strike of the ladder in `RfqBinding::offered_terms()`, which follows `order_options`: on `Ladder { strikes }` the same kind and side at each strike, the requested one first; on `Exact` the RFQ's `terms` alone. Every other package is quoted exactly as requested; `.terms` with anything else fails with `QuoteBuildError::TermsNotOffered`. Writing for a taker who holds is covered in [Writing taker buys](#writing-taker-buys). A vault trades as taker with `VaultTrade` (single options and cash packages) when its operator holds the permission for its side; see the [vault operator guide](vault-operator-guide.md).
+The builder takes the `terms` of the quote from the RFQ. It maps the terms and the signed price onto holder, writer, payer and the order layout (`Terms::open`). The layout is 182 bytes for a single physical option, and 224 for a cash package or collar. The builder refuses these prices:
+
+- A price that the program does not open: `QuoteBuildError::Terms`.
+- A nonzero price whose premium on the quantity rounds to zero atoms: `QuoteBuildError::PremiumRoundsToZero`. The server rejects that quote.
+
+For a single physical option, `.terms(option)` quotes another strike of the ladder in `RfqBinding::offered_terms()`. The ladder follows `order_options`. On `Ladder { strikes }`, it has the same kind and side at each strike, with the requested strike first. On `Exact`, it has only the `terms` of the RFQ. You quote every other package exactly as requested. `.terms` with anything else fails with `QuoteBuildError::TermsNotOffered`. [Writing taker buys](#writing-taker-buys) tells how to write for a taker who holds. A vault trades as taker with `VaultTrade` (single options and cash packages) when its operator holds the permission for its side. See the [vault operator guide](vault-operator-guide.md).
 
 ### Pricing packages
 
-An RFQ carries the package the taker gets. Value it from your per-leg marks with `terms.value(|leg| mark)`, which sums ratio × mark, add your edge, and quote the result as a `SignedPrice`. Never flip a sign for the side: a taker writing a call sends `call K −1`, so its value is negative and so is your bid.
+An RFQ carries the package the taker gets. Value it from your marks for each leg with `terms.value(|leg| mark)`. This sums ratio × mark. Add your edge, and quote the result as a `SignedPrice`. Never flip a sign for the side. A taker who writes a call sends `call K −1`. Thus its value is negative, and your bid is negative too.
 
 ```rust
 use acta_maker_sdk::{FeeRates, Rounding, Scale, SignedPrice};
@@ -166,9 +177,9 @@ let fee = rfq.terms.fee(price, scale, FeeRates { premium_bps, volume_bps })?;
 // fee.payer_premium is what the payer sends (net + fee)
 ```
 
-`SignedPrice::from_f64(value, rounding)` converts the exact binary value of a price in quote per underlying token to the 1e9 grid, rounding `Floor` (the taker pays less) or `Ceil` (the taker pays more); `None` when not finite or out of range. With the `decimal` feature, `SignedPrice::from_decimal(value, rounding)` does the same for a `Decimal`. Round so that the price stays on your side: up when the taker pays you, down when you pay. `rfq.terms.price_bounds()` gives the signed prices the program opens the package at (`PriceBounds { min, max }`, `contains(price)`, `clamp(price)` for the nearest one inside); clamp or skip before signing, or signing fails with `QuoteBuildError::Terms`.
+`SignedPrice::from_f64(value, rounding)` converts the exact binary value of a price in quote per underlying token to the 1e9 grid. It rounds `Floor` (the taker pays less) or `Ceil` (the taker pays more). It gives `None` when the value is not finite or is out of range. With the `decimal` feature, `SignedPrice::from_decimal(value, rounding)` does the same for a `Decimal`. Round so that the price stays on your side. Round up when the taker pays you. Round down when you pay. `rfq.terms.price_bounds()` gives the signed prices at which the program opens the package: `PriceBounds { min, max }`, `contains(price)`, and `clamp(price)` for the nearest price inside. Clamp or skip before you sign. If you do not, signing fails with `QuoteBuildError::Terms`.
 
-`maker_collateral` is what your side locks at open: the underlying when you write a call or a collar's long-put side, quote atoms otherwise, nothing for a single option you buy. The runnable version is the crate's `package_quote` example (`cargo run --example package_quote --features ws-client,http`). It quotes every shape; its marks are placeholders, use your own model.
+`maker_collateral` is what your side locks at open. It is the underlying when you write a call or the long-put side of a collar. It is nothing for a single option that you buy. Otherwise it is quote atoms. The runnable version is the crate's `package_quote` example (`cargo run --example package_quote --features ws-client,http`). It quotes every shape. Its marks are placeholders. Use your own model.
 
 ### Units
 
@@ -180,34 +191,34 @@ let fee = rfq.terms.fee(price, scale, FeeRates { premium_bps, volume_bps })?;
 
 Constraints:
 
-- `now + min_quote_validity_seconds ≤ valid_until ≤ market.expiry_ts`, with `min_quote_validity_seconds` from `GET /api/v1/venue`. `QuoteBuilder` checks both bounds before signing (`ValidUntilTooSoon`, `ValidUntilAfterMarketExpiry`). The server stops offering the quote for selection at `valid_until − settlement_buffer_seconds`, but a selected quote can execute on chain until `valid_until`, so treat it as binding until then ([Quote validity window](../reference/maker-api.md#quote-validity-window)). Size it as `rfq.expires_at + min_quote_validity_seconds` plus a little slack, capped at market expiry.
+- `now + min_quote_validity_seconds ≤ valid_until ≤ market.expiry_ts`, with `min_quote_validity_seconds` from `GET /api/v1/venue`. `QuoteBuilder` checks both bounds before signing (`ValidUntilTooSoon`, `ValidUntilAfterMarketExpiry`). The server stops offering the quote for selection at `valid_until − settlement_buffer_seconds`. But a selected quote can execute on chain until `valid_until`. Thus, treat the quote as binding until then ([Quote validity window](../reference/maker-api.md#quote-validity-window)). Size it as `rfq.expires_at + min_quote_validity_seconds` plus a little slack, capped at market expiry.
 - The quote's `terms` come from the RFQ. When the taker holds the package, you write it from Maker PDA custody, see [Writing taker buys](#writing-taker-buys).
-- Use a fresh nonce and order ID for a new quote; the server validates the hash-bound order ID, not independent nonce uniqueness. `AtomicNonceGenerator` is safe to declare as a `static`.
+- Use a fresh nonce and order ID for a new quote. The server validates the hash-bound order ID. It does not check that the nonce is unique on its own. `AtomicNonceGenerator` is safe to declare as a `static`.
 
 ## Writing taker buys
 
-An RFQ for a package the taker holds asks you to write it: a bought option, a
-collar's call side for a quote holder, or a cash package the taker pays for. The
-taker is the holder, you are the writer. These RFQs arrive on `Rfqs` like any other,
-filtered by your `shapes`; skip the ones you do not write.
+An RFQ for a package that the taker holds asks you to write the package. The package can be a bought
+option, the call side of a collar for a quote holder, or a cash package that the taker pays for. The
+taker is the holder. You are the writer. These RFQs arrive on `Rfqs` like other RFQs, filtered by
+your `shapes`. Skip the RFQs that you do not write.
 
-- **Custody.** The collateral leaves your Maker PDA custody at open, not your
-  wallet: the underlying for a call or a collar, the quote mint otherwise. The net premium lands in custody in the same transaction. Fund custody with
-  `ChainClient::maker_deposit` (`MakerDeposit`) from your wallet ATA; a wSOL
-  underlying must already be wrapped in that ATA. For native SOL,
-  `chain::build_maker_deposit_native_sol_ixs` wraps and deposits in one go and
-  `chain::build_maker_withdraw_native_sol_ixs` withdraws and unwraps exactly the
-  withdrawn amount through a temporary wSOL account (`chain::unwrap_account`); other
-  wSOL in your account stays wrapped.
-- **Admission.** The server checks custody before it sends you the RFQ. A short
-  custody with nothing spendable in the quote mint turns into `RfqSkipped` with
-  `maker_balance_empty { mint }` and the RFQ never
-  reaches quoting, so top up when you see the skip, after every fill, or on a timer.
+- **Custody.** At open, the collateral leaves your Maker PDA custody, not your wallet. It is the
+  underlying for a call or a collar. Otherwise it is the quote mint. The net premium goes into
+  custody in the same transaction. Fund custody with `ChainClient::maker_deposit` (`MakerDeposit`)
+  from your wallet ATA. A wSOL underlying must already be wrapped in that ATA. For native SOL,
+  `chain::build_maker_deposit_native_sol_ixs` wraps and deposits in one step.
+  `chain::build_maker_withdraw_native_sol_ixs` withdraws and unwraps exactly the withdrawn amount
+  through a temporary wSOL account (`chain::unwrap_account`). Other wSOL in your account stays
+  wrapped.
+- **Admission.** The server checks custody before it sends you the RFQ. Your custody can have
+  nothing spendable in the quote mint. Then you get `RfqSkipped` with
+  `maker_balance_empty { mint }`, and the RFQ never gets to quoting. Thus, add funds when you see
+  the skip, after every fill, or on a timer.
 - **Price.** The taker pays your price, so it is positive. The order id signs the
   roles, so a quote cannot fill the other side.
 - **Settlement.** The holder deposits strictly before expiry to exercise a physical
-  buy. An unfunded in-the-money buy returns all collateral to you and settles as
-  `not_exercised`; cash packages settle in cash with no deposit. `PositionInfo`
+  buy. An unfunded in-the-money buy returns all collateral to you and settles as `not_exercised`.
+  Cash packages settle in cash with no deposit. `PositionInfo`
   names the roles `writer` (you) and `holder` (the buyer). `chain::build_settle_position_ix`
   and `settle_position_sequence` settle a buy you wrote.
 - **Competition.** Vaults whose delegate holds `SIGN_WRITER_QUOTES` quote the same buys
@@ -232,13 +243,13 @@ Lifecycle events arrive through the managed message receiver with a connection e
 | `Released` | Terminal. Selected, but the trade did not happen; the RFQ reopens with `RfqUpdate` `available`. |
 | `Lost` | Terminal. The RFQ closed without filling this quote. |
 
-Every order ends exactly once, with a terminal `QuoteUpdate`; a cancel, your own (`requested`), a replace (`replaced`) or the server's (`risk_check`, `maker_disconnected`), is `cancelled`. `RfqUpdate` (`locked`, `available`, `closed`) tracks the RFQ itself and never ends an order. A `rejected` for an order you already saw `Live` or `Selected` is ignored; that order keeps its state. `rfq_version` grows on every change to an RFQ's book; keep the highest one you have seen per RFQ and drop only lower versions. One change can send several messages at the same version, so apply equal ones.
+Every order ends exactly once, with a terminal `QuoteUpdate`. A cancel is `cancelled`. The cancel can be your own (`requested`), a replace (`replaced`) or from the server (`risk_check`, `maker_disconnected`). `RfqUpdate` (`locked`, `available`, `closed`) tracks the RFQ itself and never ends an order. Ignore a `rejected` for an order that you already saw `Live` or `Selected`. That order keeps its state. `rfq_version` increases on every change to the book of an RFQ. For each RFQ, keep the highest version that you saw. Drop only lower versions. One change can send several messages at the same version. Thus, apply messages with an equal version.
 
-`QuoteOutcomeTracker` applies this rule to one sent order: feed it every inbound message and call `check(epoch, now)` at your deadline. `outcome().is_final()` is true once the order ended (`Filled`, `Expired`, `RefreshRequested`, `Cancelled`, `Released`, `Lost`, or a `Rejected` before any `Live`). `needs_reconcile()` is true for `Unknown`: the order went unanswered past the deadline, or across a reconnect or a stream gap. It may still be live or trade, so read it with `GetMyQuotes` / `GetOrderStatus`; a later `Selected` or final update also ends it. The deadline turns only an unanswered (`Pending`) order into `Unknown`; an acknowledged or selected one keeps its state.
+`QuoteOutcomeTracker` applies this rule to one sent order. Give it every inbound message. Call `check(epoch, now)` at your deadline. `outcome().is_final()` is true once the order ended (`Filled`, `Expired`, `RefreshRequested`, `Cancelled`, `Released`, `Lost`, or a `Rejected` before any `Live`). `needs_reconcile()` is true for `Unknown`. This means that the order got no answer before the deadline, or across a reconnect or a stream gap. The order can still be live or trade. Thus, read it with `GetMyQuotes` / `GetOrderStatus`. A later `Selected` or final update also ends it. The deadline turns only an unanswered (`Pending`) order into `Unknown`. An acknowledged or selected order keeps its state.
 
 ### Stopping
 
-Connect with `OnDisconnect::CancelQuotes` and send `CancelAllQuotes` before you close, on Ctrl-C, a closed stream or an error, as the crate's examples do:
+Connect with `OnDisconnect::CancelQuotes`. Send `CancelAllQuotes` before you close: on Ctrl-C, a closed stream or an error. The examples of the crate do this:
 
 ```rust
 use acta_maker_sdk::ws::types::CancelAllQuotesMessage;
@@ -253,7 +264,7 @@ if let Err(error) = quote_client.cancel_all_quotes(CancelAllQuotesMessage::defau
 quote_client.close().await?;
 ```
 
-`CancelAllQuotesMessage::default()` cancels on every market. On a locked RFQ a cancel ends your quotes that were not selected; only your own selected quote is refused, with `QuoteLocked` (action `reconcile`): it is an obligation until `filled` or `released`. A lock on another maker's quote is no error.
+`CancelAllQuotesMessage::default()` cancels on every market. On a locked RFQ, a cancel ends your quotes that were not selected. The server refuses the cancel only for your own selected quote, with `QuoteLocked` (action `reconcile`). That quote is an obligation until `filled` or `released`. A lock on another maker's quote is no error.
 
 Use `ReplaceQuote` for repricing. The prior quote is removed only after the replacement validates, so the swap is single-RTT. `CancelQuote` followed by `Quote` creates a gap and adds a round-trip.
 
@@ -271,7 +282,13 @@ The preimage is constructed identically to a fresh `Quote` with a new `nonce` an
 Position rows (`PositionInfo`, in `MakerPositions`, `MmSummary` and `PositionUpdated`) carry:
 
 - `state: PositionState`: `Open {}`, `Funded {}`, `Liquidated { settlement_price, received }`, `Settled { settlement }` or `TerminalPending { slot, outcome }`. `settlement` is `Physical { settlement_price, is_otm, received }`, `NotExercised { settlement_price, received }`, `Cash { settlement_price, received }` or `Collar { settlement_price, zone, received }` with `zone: CollarZone` (`Put`, `Between`, `Call`); `received: Received { underlying, quote }` (`Balance` atoms) is what your side received. A liquidated writer is paid as if exercised, the holder receives nothing. `TerminalPending` is a position the chain has ended at `slot` before the server sealed it; `outcome` is `Physical { is_otm }`, `Cash {}`, `Collar {}` or `Liquidated {}`. Display it, do not book it.
-- `side: PositionSide { terms, premium, premium_atoms, collateral }` from your side: your legs, the premium per unit signed from your side (positive, you paid), the quote atoms you paid at open with the protocol fee (positive) or received (negative), and what your side locked (`Collateral::Underlying` or `Collateral::Quote`). `premium_atoms` (`SignedAtoms`) is the authoritative figure for the position, not `QuoteFill`.
+- `side: PositionSide { terms, premium, premium_atoms, collateral }`, from your side:
+  - `terms`: your legs.
+  - `premium`: the premium per unit, signed from your side (positive: you paid).
+  - `premium_atoms`: the quote atoms that you paid at open with the protocol fee (positive), or received (negative).
+  - `collateral`: what your side locked (`Collateral::Underlying` or `Collateral::Quote`).
+
+  `premium_atoms` (`SignedAtoms`) is the authoritative figure for the position, not `QuoteFill`.
 - `revision`: `PositionRevision { slot, transaction_index, instruction_index }`. It orders lexicographically. Keep a row only when `incoming.revision > stored.revision` for the same PDA.
 
 `PositionUpdated` carries the full row and an `update_type`, and is coalesced per PDA by revision. The managed data client receives it, with `TradeExecuted` and `MakerCapsUpdated`, through `subscribe_messages()` after summary recovery.
@@ -363,7 +380,7 @@ for order_id in unfinished {
 
 ## Reconnection
 
-The SDK reconnects by default. The first handshake is: TCP up -> `Hello` -> `Welcome` + server-issued `AuthRequest` -> challenge signed by `quote_signing` -> `AuthChallenge(maker_owner, signature)` -> authenticated -> subscription acknowledgement and recovery reads -> ready. If no challenge is pending, the SDK sends `StartAuth(maker_owner)`, which maker endpoints ignore. After a disconnect it sends `Hello` and tries [`ResumeAuth`](../reference/maker-api.md#resume) with the last session ID; `session_expired` clears that ID and falls back to the full signed-challenge flow on the same connection. Backoff is 250 ms initial, 5 s cap, +/-20% jitter.
+The SDK reconnects by default. The first handshake is: TCP up -> `Hello` -> `Welcome` + server-issued `AuthRequest` -> challenge signed by `quote_signing` -> `AuthChallenge(maker_owner, signature)` -> authenticated -> subscription acknowledgement and recovery reads -> ready. If no challenge is pending, the SDK sends `StartAuth(maker_owner)`, which maker endpoints ignore. After a disconnect, it sends `Hello` and tries [`ResumeAuth`](../reference/maker-api.md#resume) with the last session ID. `session_expired` clears that ID. Then the SDK uses the full signed-challenge flow on the same connection. Backoff is 250 ms initial, 5 s cap, +/-20% jitter.
 
 `ManagedWsConfig` also bounds the failure modes: configure `connect_timeout`, `max_reconnect_attempts` (`0` means unlimited), and `reconnect_jitter_ratio`. A production supervisor should treat exhaustion or task exit as loss of readiness and restart or alert.
 
@@ -381,7 +398,7 @@ The server does not replay the missed event stream. Handle duplicate lifecycle o
 
 ## Indicative pricing
 
-When indicative pricing is enabled on the server, a connected quote session subscribed to `rfqs` with matching mint filters may receive `IndicativePricesRequest` for a call or a put (`kind`), once per taker side. There is no separate enrollment, and data sessions do not receive these requests. Prices are non-binding; reply with `IndicativePricesResponse` using the request ID and the request's `side`.
+The server can have indicative pricing enabled. Then a connected quote session can receive `IndicativePricesRequest` for a call or a put (`kind`), once for each taker side. The session must subscribe to `rfqs` with matching mint filters. There is no separate enrollment. Data sessions do not receive these requests. Prices do not bind you. Reply with `IndicativePricesResponse`. Use the request ID and the `side` of the request.
 
 ---
 
@@ -391,13 +408,13 @@ For typed integrations, `MakerQuoteClient` exposes trading operations and `Maker
 
 `NotReady` means the typed operation has no ready connection epoch; `SubscriptionPending` means a subscription mutation is already awaiting its acknowledgement. Neither requires replaying queued trading commands.
 
-`WsClientError` covers transport failures; the reconnection loop retries. `ManagedWsError::Closed` indicates the handle's connection task is no longer running; `QueueFull` that the outbound queue or writer lane is full. `SendAwaitError::Timeout` signals the `send_await` deadline elapsed; `QueueFull` that the request was never queued to the socket. A dropped connection is `NotSent` when the frame never reached the socket and `Disconnected` when it may have been sent (both on `ManagedWsError` and `SendAwaitError`). `is_definitely_unsent()` on either error is true only when nothing was sent: resend freely then; otherwise reconcile before sending again. Terminal session states surface through `subscribe_state()` as `Closed { reason }`: `Requested`, `SessionReplaced`, `UnsupportedProtocolVersion`, `AuthenticationRejected`, `ReconnectLimitReached`, `SessionPanicked`.
+`WsClientError` covers transport failures. The reconnection loop retries. `ManagedWsError::Closed` tells that the connection task of the handle stopped. `QueueFull` tells that the outbound queue or writer lane is full. `SendAwaitError::Timeout` tells that the `send_await` deadline passed. Its `QueueFull` tells that the request never went into the socket queue. A dropped connection is `NotSent` when the frame never got to the socket. It is `Disconnected` when the frame was possibly sent. Both `ManagedWsError` and `SendAwaitError` have these two values. `is_definitely_unsent()` on either error is true only when nothing was sent. In that case, you can send again. Otherwise, reconcile before you send again. Terminal session states surface through `subscribe_state()` as `Closed { reason }`: `Requested`, `SessionReplaced`, `UnsupportedProtocolVersion`, `AuthenticationRejected`, `ReconnectLimitReached`, `SessionPanicked`.
 
-Protocol-level errors arrive as `ServerMessage::Error` (session-level) or a `ServerMessage::Reply` whose `ReplyResult::Error { error, delivery }` is correlated by `request_id`; both carry one `ServerError`. Error codes are a closed `WsErrorCode` enum: `ServerError::Generic { code, message }` carries the typed code, so match on `code`. A code outside the enum fails decoding. Branch on `error.action()`, an `acta_maker_sdk::ws::types::ErrorAction` (`Retry`, `Reauthenticate`, `Refresh`, `Reconcile`, `FixRequest`, `Stop`), never on `message`; for a `Reply` error use `error.action().for_delivery(delivery)`, which turns any action into `Reconcile` when `delivery` is `Unknown`. Quote refusals arrive as `QuoteState::Rejected { reason, message }`; besides validation reasons, `RateLimited` means the `liquidity_provider` bucket is exhausted (the session stays up, retry later) and `TradingPaused` means the venue is paused. `QuoteRejectReason`, `CapError` and `PositionUpdateType` are exhaustive, so a `match` without a wildcard arm is checked against the wire. The full list is in [`../reference/maker-api.md`](../reference/maker-api.md). `ServerError::is_quote_race` marks the normal races of quoting against a moving RFQ (`RfqNotFound`, `RfqNotActive`, `RfqAlreadyLocked`, `QuoteLocked`, `QuoteNotFound`, `QuoteExpired`); the managed session logs those at debug and every other error `Reply` at error. `ServerError::RateLimited { retry_after_ms }` says when to send again.
+Protocol-level errors arrive in two forms. One is `ServerMessage::Error` (session-level). The other is a `ServerMessage::Reply` whose `ReplyResult::Error { error, delivery }` has the same `request_id` as the request. Both carry one `ServerError`. Error codes are a closed `WsErrorCode` enum. `ServerError::Generic { code, message }` carries the typed code. Thus, match on `code`. A code outside the enum fails decoding. Branch on `error.action()`, never on `message`. `error.action()` is an `acta_maker_sdk::ws::types::ErrorAction` (`Retry`, `Reauthenticate`, `Refresh`, `Reconcile`, `FixRequest`, `Stop`). For a `Reply` error, use `error.action().for_delivery(delivery)`. When `delivery` is `Unknown`, it turns any action into `Reconcile`. Quote refusals arrive as `QuoteState::Rejected { reason, message }`. There are validation reasons and two more reasons. `RateLimited` means that the `liquidity_provider` bucket is empty: the session stays up, and you retry later. `TradingPaused` means that the venue is paused. `QuoteRejectReason`, `CapError` and `PositionUpdateType` are exhaustive. Thus the compiler checks a `match` without a wildcard arm against the wire. The full list is in [`../reference/maker-api.md`](../reference/maker-api.md). `ServerError::is_quote_race` marks the normal races of quoting against a moving RFQ (`RfqNotFound`, `RfqNotActive`, `RfqAlreadyLocked`, `QuoteLocked`, `QuoteNotFound`, `QuoteExpired`). The managed session logs these at debug. It logs every other error `Reply` at error. `ServerError::RateLimited { retry_after_ms }` says when to send again.
 
 To count I/O, install a process-wide observer once: `acta_maker_sdk::io_observer::install(fn)`. It receives HTTP requests, statuses and body bytes per endpoint, WebSocket frames per stream and RPC methods. Nothing is recorded until one is installed.
 
-Server-initiated closes carry a close code: `4000 idle_timeout`, `4001 auth_timeout`, `4002 slow_consumer`, `4003 rate_limited`, `4004 session_replaced`, `4005 hello_timeout`, `4006 unsupported_protocol_version`, `4007 vault_session_invalidated` (Vault sessions: the grant changed; the managed client reconnects and authenticates again). The managed client logs the frame and reports it as `ManagedWsEvent::Disconnected { close: Some(ServerClose { code, reason }) }`, including when an `AuthError` / `Error` with the same code precedes the close; `close_code()` decodes it to `Option<CloseCode>`. `WsClient::server_close()` returns it after `next()` ends. The managed client reconnects after all of them except session replacement and an unsupported protocol version, which terminate it. Some server closes carry no code (blacklisted or unregistered maker, expired session, parse-error or auth-attempt limits, server shutdown); then `close` is `None` and the preceding `Error` / `AuthError` usually names the cause. Every opened connection ends with exactly one `Disconnected`, before `Terminated` when the client stops. Codes 4900 (`pong_timeout`) and 4901 (`auth_error`) are the TypeScript client's own drops and never come from the server.
+A close from the server carries a close code: `4000 idle_timeout`, `4001 auth_timeout`, `4002 slow_consumer`, `4003 rate_limited`, `4004 session_replaced`, `4005 hello_timeout`, `4006 unsupported_protocol_version`, `4007 vault_session_invalidated`. The last code is for Vault sessions: the grant changed, and the managed client reconnects and authenticates again. The managed client logs the frame. It reports it as `ManagedWsEvent::Disconnected { close: Some(ServerClose { code, reason }) }`, also when an `AuthError` / `Error` with the same code comes before the close. `close_code()` decodes it to `Option<CloseCode>`. `WsClient::server_close()` returns it after `next()` ends. The managed client reconnects after all of these codes, except two. Session replacement and an unsupported protocol version stop the client. Some server closes carry no code: blacklisted or unregistered maker, expired session, parse-error or auth-attempt limits, server shutdown. Then `close` is `None`. The `Error` / `AuthError` before the close usually names the cause. Every opened connection ends with exactly one `Disconnected`, before `Terminated` when the client stops. Codes 4900 (`pong_timeout`) and 4901 (`auth_error`) are the TypeScript client's own drops and never come from the server.
 
 ---
 
@@ -415,7 +432,7 @@ let ixs = build_update_quote_signing_ixs(
 // Send `ixs` in a transaction signed by `maker_owner` (feature `chain`).
 ```
 
-Once it lands, restart the quote and data sessions with the new signer; the owner passed to `ManagedWsConfig::new` and to `.sign(maker_owner, signer)` stays the same. Rotate immediately if a quote-signing key may be compromised.
+When it lands, restart the quote and data sessions with the new signer. The owner that you give to `ManagedWsConfig::new` and to `.sign(maker_owner, signer)` stays the same. If a quote-signing key is possibly compromised, rotate it immediately.
 
 ---
 
