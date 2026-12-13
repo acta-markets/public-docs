@@ -486,7 +486,10 @@ the order as in step 10.
 
 ## Standing orders
 
-A standing order sells covered calls or cash-secured puts from an escrow, once a day, without a session. See [Standing orders](../reference/protocol-flow.md#standing-orders). The calls build instructions for the wallet of the owner to sign. Send them with your usual transaction pipeline.
+A standing order sells covered calls or cash-secured puts from an escrow, without a session.
+Each asset has a weekly round. See [Standing orders](../reference/protocol-flow.md#standing-orders).
+The calls build instructions for the wallet of the owner to sign. Send them with your usual
+transaction pipeline.
 
 ```ts
 import { chain } from "@acta-markets/ts-sdk";
@@ -496,20 +499,42 @@ const { order, ix } = await chain.buildCreateStandingOrderIx({
   owner,
   id: 1n,
   pair,
-  terms: { rule: { kind: "accumulate", putStrike: 80_000_000_000n }, minAprBps: 1_500, lot: 100_000_000n },
+  terms: {
+    rule: { kind: "accumulate", putStrike: 80_000_000_000n },
+    minAprBps: 1_500,
+    lot: 100_000_000n,
+    cadenceWeeks: 1,
+  },
   operator: owner.address,
   deposit: { underlying: 0n, quote: 160_000_000n },
 });
 
-// Deposits and withdrawals move one mint, at any time.
-await chain.buildOrderTransferIx({ direction: "deposit", owner, order, mint: quoteMint, tokenProgram: quoteTokenProgram, amount: 80_000_000n });
+// A deposit or a withdrawal moves one mint.
+await chain.buildOrderTransferIx({ direction: "deposit", owner, order, underlyingMint, mint: quoteMint, tokenProgram: quoteTokenProgram, amount: 80_000_000n });
 
-// Update replaces terms, pause flag and operator together; start from the order as it is.
+// An update replaces terms, pause flag and operator together; start from the order as it is.
 const view = await chain.fetchStandingOrderView(rpc, order, pair, { quote: 6, underlying: 8 });
-await chain.buildUpdateStandingOrderIx({ authority: owner, order, ...chain.currentUpdate(view.order), paused: true });
+await chain.buildUpdateStandingOrderIx({ authority: owner, order, underlyingMint, ...chain.currentUpdate(view.order), paused: true });
 
-await chain.buildCloseStandingOrderIx({ owner, order, pair });
+// Close: name the closed position of every occupied slot, in slot order.
+await chain.buildCloseStandingOrderIx({ owner, order, pair, live: view.slots.map((s) => s.position), strays: [] });
 ```
+
+Rules:
+
+- **Cadence.** The order is due in the round after its creation, then every `cadenceWeeks` (1 or
+  2) rounds.
+- **Lock.** From the deadline of a due round until its pooled fill, or until the lock ends, the
+  order is locked. During a lock:
+  - a withdrawal of the mint the order sells takes only what you deposited after the deadline;
+  - close is refused;
+  - deposits and the other mint are free.
+- **Updates.** `paused` applies at once. If the order is locked or has a position that has not
+  expired, new terms wait and apply in the order's next round.
+- **Instant fills.** Outside a lock, the order can be filled on its own (for example, after you
+  create it or deposit). Such a fill needs the asset's minimum size.
+- **Exercise.** If a position is exercised, the protocol closes the order when no position is
+  live. Everything goes to the owner.
 
 `fetchStandingOrderView` returns these items:
 
@@ -519,7 +544,10 @@ await chain.buildCloseStandingOrderIx({ owner, order, pair });
 - `sale`: the side, strike and whole lots that it sells if it sells now;
 - `livePremium`: the net premium of its positions that are still on chain.
 
-`fetchAuctionWindow` reads the window. `auctionState(window, now)` tells if the window is open now (`frozen`; orders are no longer locked in it). It also tells when the next window starts (`nextCutoff`). The server reads the escrows one hour before that start.
+`chain.findStandingOrderSchedulePda(underlyingMint)` gives the asset's schedule account;
+`fetchStandingOrderSchedule` reads it. Its `current` and `next` params (`next` from round
+`nextFromRound`) hold the round deadline (`weekday`, 0 = Monday, and `deadlineSecs` in the UTC
+day), the maximum lock (`maxLockSecs`) and the minimum instant size (`minInstantNotional`).
 
 ## Connection management
 

@@ -1,6 +1,6 @@
 # Protocol changelog
 
-## 2026-12-13: six open instructions, standing orders without Wheel
+## 2026-12-13: six open instructions, weekly standing-order rounds
 
 Breaking on chain and on the wire; the protocol string stays `1.0.0`. Released on devnet with
 `acta-maker-sdk` 0.16.0 and `@acta-markets/ts-sdk` 0.13.0.
@@ -25,14 +25,32 @@ and the holder vault's delegate (`BUY_FROM_MAKERS`) with side `1`.
 
 **Standing orders.**
 
+- Standing orders run in weekly rounds per asset instead of a daily auction window.
+  `StandingOrderConfig`, `SetStandingOrderConfig` (94) and errors 1122 (`OrderFrozen`) and 1123
+  (`OutsideAuctionWindow`) are gone. Opcode 62 is gone.
+- New account `StandingOrderSchedule` at `["standing_order_schedule", underlying_mint]`: weekday,
+  deadline (seconds of the UTC day), maximum lock (1 s to 6 h) and `min_instant_notional`. Set by
+  `SetStandingOrderSchedule` (96, timelocked; event `StandingOrderScheduleSet`, kind 91). A change
+  applies from the second round after the current one; a second change before then fails with
+  `ScheduleChangePending` (1125).
+- `StandingOrder` has a new layout (512 bytes): the terms add `cadence_weeks` (1 or 2), and the
+  order keeps pending terms and its round fields. Create and update take `cadence_weeks`. Every
+  standing-order instruction takes the schedule account.
+- A due order is locked from its round's deadline until its pooled fill or the end of the lock:
+  an owner close, and a withdrawal of the sold mint beyond what was deposited since the deadline,
+  fail with `OrderLocked` (1126). An update while the order is locked, or while it has a position
+  that has not expired, waits as pending terms for its next round (event
+  `StandingOrderTermsApplied` when it applies).
+- `OpenPositionsForOrders` (93) takes `mode`: 0 pooled (a locked order, once per round; else
+  `NotInRound`, 1127), 1 instant (an order that is not locked, at notional ≥
+  `min_instant_notional`; else `InstantBelowMinimum`, 1128). The market must expire at least 4 h
+  before the deadline of the order's next round (`OrderTenorTooLong`). `StandingOrderOpened`
+  carries `round` and `pooled`.
+- `CloseStandingOrder` (92) takes `by_keeper`. In keeper mode the hot authority closes the order,
+  also during a lock; everything still goes to the owner. The protocol uses it to finish an
+  order after an exercise.
 - The `wheel` rule (2) is gone; a rule is `accumulate` (0) or `distribute` (1).
 - `min_apr_bps` must be above zero on create and update.
-- No window lock: deposit, withdraw, update and close work at any time. These four owner
-  instructions (89 to 92) no longer take the config account, and error 1122 (`OrderFrozen`) is gone.
-- The shared config is `StandingOrderConfig` at `["standing_order_config"]` (was the accumulator
-  config). `SetStandingOrderConfig` stays op 94, and `StandingOrderConfigSet` stays event kind 91.
-- `OpenPositionsForOrders` rejects a quote whose `valid_until` is after the end of the current
-  window (`OutsideAuctionWindow`).
 - A position a standing order writes has the new `Position.flags` bit 3, `ORDER_WRITER` (`0x08`).
   Settling or liquidating it emits the new `StandingOrderPaid { order, account, mint, amount }`
   (kind 94).
@@ -42,13 +60,13 @@ and the holder vault's delegate (`BUY_FROM_MAKERS`) with side `1`.
 **Wire.**
 
 - The deal type `accumulator` is `standing_order`; `AccumulatorAllocation` is
-  `StandingOrderAllocation`. Field names are unchanged.
-- The `standing_order` deal carries `handout_end`, the end of the program's auction window. A quote
-  has to stay valid past `window_end` and end by `handout_end`. A later `valid_until` is refused
-  with `invalid_valid_until`.
-- The server reads the escrows one hour before the window starts, and opens the auctions at the
-  start. If the selected quote's buyer fails, the server falls back to the next best quote, at most
-  three times, while the window lasts.
+  `StandingOrderAllocation`.
+- The `standing_order` deal is `{ round, pooled, handout_end, allocations }`. It has no
+  `window_end`. `round` is the asset round; `pooled` is true for a round's pooled auction and
+  false for the instant auction of one order. The RFQ's `taker_owner` is the schedule PDA.
+- A quote has to stay valid past the end of quoting and end by `handout_end`. A later
+  `valid_until` is refused with `invalid_valid_until`. If the selected quote's buyer fails, the
+  server falls back to the next best quote, at most three times, until `handout_end`.
 
 ## 2026-12-10: plain caps and nullable fields
 

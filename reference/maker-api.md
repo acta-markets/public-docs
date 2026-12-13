@@ -431,18 +431,45 @@ The Rust SDK computes these with `Terms::collateral`, `Terms::maker_collateral` 
 
 #### Standing-order deals
 
-Standing orders sell covered calls or cash-secured puts at their owners' terms. Once a day, inside the auction window, the server pools the ready orders of one underlying, expiry, strike and side into one RFQ and sends it as a regular `RfqBroadcast` with a `standing_order` deal:
+Standing orders sell covered calls or cash-secured puts at their owners' terms. Each underlying
+asset has a weekly round with a deadline. The server sends two kinds of standing-order auction,
+each as a regular `RfqBroadcast` with a `standing_order` deal:
+
+- **Pooled** (`pooled: true`): after a round's deadline, the server pools the orders that are due
+  in the round, by market, side and strike. One RFQ per pool.
+- **Instant** (`pooled: false`): one order on its own, outside a round. For example, a new order,
+  a deposit, or an order that got no pooled fill in its round.
 
 ```json
-{ "type": "standing_order", "window_end": 1710005400, "handout_end": 1710008700, "allocations": [ { "order": "Fz9q7wAq2Yc2jW8vK5mUe1tGJvW7r3bQ6m1nC4s5d7Ex", "quantity": "50000" }, { "order": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", "quantity": "15000" } ] }
+{ "type": "standing_order", "round": 2914, "pooled": true, "handout_end": 1710008700, "allocations": [ { "order": "Fz9q7wAq2Yc2jW8vK5mUe1tGJvW7r3bQ6m1nC4s5d7Ex", "quantity": "50000" }, { "order": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", "quantity": "15000" } ] }
 ```
 
-- Quote it like any RFQ: the `order_id` signs `terms`, the RFQ's whole `quantity` and `taker_owner`, which is the `StandingOrderConfig` PDA (`["standing_order_config"]`). One quote buys everything; quotes are not split between makers.
-- At `window_end` the server takes the best quote for the whole quantity. Your price is the price of every position.
-- The keeper hands the quote out to `allocations`, in order, over one or more transactions. Each order gets its own position, written by the order and held by you, at `["position", sha256(order_id ‖ quantity handed out before it, as u64 little-endian)]`.
-- `QuoteUpdate` and `GetOrderStatus` answer `distributed` with the positions opened so far (`{ order, position_pda, quantity }`), `filled` of the quoted quantity and `closed` once nothing more opens.
-- Keep the quote valid past `window_end`, and no later than `handout_end`, the end of the program's auction window. The quote is selected at `window_end` and handed out afterwards; a position cannot open on an expired quote. If the selected quote's buyer fails, the server falls back to the next best quote until `handout_end`. The server and the program reject a quote valid after `handout_end` (`invalid_valid_until`; on chain `OutsideAuctionWindow`). What is not handed out by `valid_until` is released; the keeper closes the bid, and its rent goes back to the bid's payer.
-- A vault bids the same way over `/vault`, as holder through its delegate (`SIGN_HOLDER_QUOTES`, `maker_owner` the vault PDA). It pays the premiums from its quote-mint leg and holds every position; each one passes the vault's admission. Caps hold one position per order of the auction.
+- `round` is the asset's week number. `allocations` lists the orders and their quantities in the
+  order of the hand-out.
+- Quote it like any RFQ. The `order_id` signs `terms`, the RFQ's whole `quantity` and
+  `taker_owner`. The `taker_owner` is the standing-order schedule PDA of the underlying mint
+  (`["standing_order_schedule", underlying_mint]`). One quote buys everything; quotes are not
+  split between makers.
+- When quoting ends, the server takes the best quote for the whole quantity. Your price is the
+  price of every position.
+- The keeper hands the quote out to `allocations`, in order, over one or more transactions. Each
+  order gets its own position, written by the order and held by you, at
+  `["position", sha256(order_id ‖ quantity handed out before it, as u64 little-endian)]`.
+- `QuoteUpdate` and `GetOrderStatus` answer `distributed` with the positions opened so far
+  (`{ order, position_pda, quantity }`), `filled` of the quoted quantity and `closed` once nothing
+  more opens.
+- Keep the quote valid past the end of quoting, and no later than `handout_end`. The server
+  rejects a quote valid after `handout_end` (`invalid_valid_until`). If the selected quote's
+  buyer fails, the server falls back to the next best quote until `handout_end`. What is not
+  handed out by `valid_until` is released; the keeper closes the bid, and its rent goes back to
+  the bid's payer.
+- The program checks every order at the hand-out: the strike is the order's strike, the net
+  premium meets the order's minimum yield, and the market expires at least 4 h before the
+  order's next round. An instant fill also needs the asset's minimum size.
+- A vault bids the same way over `/vault`, as holder through its delegate
+  (`SIGN_HOLDER_QUOTES`, `maker_owner` the vault PDA). It pays the premiums from its quote-mint leg
+  and holds every position; each one passes the vault's admission. Caps hold one position per
+  order of the auction.
 
 ### RfqSkipped (server -> maker)
 

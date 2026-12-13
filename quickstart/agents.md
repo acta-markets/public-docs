@@ -4,6 +4,20 @@ How to run a headless client (a bot, a strategy loop or an LLM agent) against Ac
 the same one the web app uses; this page covers what changes when nobody watches the session.
 Examples use the TypeScript SDK (`@acta-markets/ts-sdk` 0.13.0 or later).
 
+## MCP server
+
+An LLM agent can also trade through Acta's MCP server, [`@acta-markets/mcp`](https://www.npmjs.com/package/@acta-markets/mcp)
+0.6.1. It runs on your machine over stdio. On its first call it makes its own devnet wallet in
+`~/.acta-mcp`, so setup needs no key.
+
+```bash
+claude mcp add --scope user acta -- npx -y @acta-markets/mcp@0.6.1
+```
+
+A read-only server, which holds no key and cannot trade, is at `https://devnet.acta.markets/mcp`
+(Streamable HTTP). The agent skill that uses the server is in
+[acta-markets/agent-skills](https://github.com/acta-markets/agent-skills).
+
 ## Headless keypair
 
 A taker needs only a Solana keypair: no registration and no on-chain setup. Load it from a file the

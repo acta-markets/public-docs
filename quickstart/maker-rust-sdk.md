@@ -126,7 +126,7 @@ quote_client.quote_in_epoch(quote, recovery_epoch).await?;
 
 - `valid_until` is at least `now + min_quote_validity_seconds`.
 - `valid_until` is not after the expiry of the market.
-- `valid_until − settlement_buffer_seconds` is after now. On a standing-order RFQ, `valid_until` is after `window_end` and no later than `handout_end`.
+- `valid_until − settlement_buffer_seconds` is after now. On a standing-order RFQ, `valid_until` is no later than `handout_end`, and it must stay valid past the end of quoting.
 
 The errors are `QuoteBuildError::ValidUntilTooSoon`, `ValidUntilAfterMarketExpiry`, `ValidUntilWithinSettlementBuffer` and `ValidUntilAfterHandoutEnd`. `QuoteWindow` comes from the `Venue` (`http` feature) or the `Welcome` of the session. You can also build it from its two `Duration` fields. `sign_with_async_signer(maker_owner, signer)` takes an `AsyncSignerLike`. The `client.sign_quote(&builder)` of a vault operator signs with the vault PDA as owner.
 

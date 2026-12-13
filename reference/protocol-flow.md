@@ -68,14 +68,26 @@ A standing order sells options from its owner's escrow without a session: covere
 | `rule` | `accumulate`: sells puts at `put_strike`. `distribute`: sells calls at `call_strike`. There is no other rule; the program rejects any other value. |
 | `lot` | The unit it sells, in underlying atoms; every sale is every whole lot the escrow covers. |
 | `min_apr_bps` | The net premium floor, above zero: a position opens only if the premium after the protocol fee is at least this APR of the notional over the time to expiry. The program rejects 0 on create and update. |
+| `cadence_weeks` | 1 or 2: the order is due every week or every second week of its asset's rounds. |
 | `operator` | A key that may update the terms and pause besides the owner; it cannot move funds. |
-| `paused` | A paused order is not auctioned. |
+| `paused` | A paused order is not sold. |
 
-The order is a program account `["order", owner, id]` with one escrow ATA per mint. The owner deposits, withdraws, updates and closes at any time; there is no window lock. Up to four positions can be live per order; a settled position frees its slot. Closing the order needs no live position and returns both escrows.
+The order is a program account `["order", owner, id]` with one escrow ATA per mint. Up to four positions can be live per order; a settled position frees its slot.
 
-Governance sets the auction window, `[start, end)` seconds of the UTC day, in the `StandingOrderConfig` account `["standing_order_config"]`. One hour before `start` the server reads every escrow from the chain. A deposit after that counts for the next day; a withdrawal since then sells less. At `start` the server pools the ready orders by underlying, the nearest expiry within 8 days, side and strike, and opens one RFQ per pool with a [standing-order deal](maker-api.md#standing-order-deals). Makers and vaults quote the whole quantity of a pool; the best quote wins halfway through the window, five minutes at most after `start`. The keeper then opens one position per order with `OpenPositionsForOrders`, written by the order and held by the buyer, at the quoted price; the net premium goes to the order's escrow. If the winner's side fails, the server falls back to the next best quote, at most three times, while the window lasts.
+**Rounds.** Each underlying asset has a schedule, the account `["standing_order_schedule", underlying_mint]`. It sets a weekly deadline (weekday and time of day, UTC), a lock of at most 6 h after the deadline, and the minimum size of an instant fill. Governance changes it through the timelock; a change applies from the second round after the current one. An order is due in the round after its creation, then every `cadence_weeks` rounds.
 
-A quote has to end by the window's end (`handout_end` in the deal): the program rejects a later `valid_until` with `OutsideAuctionWindow`, so no quote carries over to the next day. A position a standing order writes has the `ORDER_WRITER` flag (`0x08`). At expiry it settles into the escrow like any other, and the settlement or liquidation emits `StandingOrderPaid { order, account, mint, amount }`.
+**Pooled fill.** At the deadline the server reads the escrows of the asset's orders. It pools the orders that are due by market, side and strike, and opens one RFQ per pool with a [standing-order deal](maker-api.md#standing-order-deals) (`pooled: true`). The market is the last one of the pair that expires at least 4 h before each order's next round. Makers and vaults quote the whole quantity of a pool; the best quote wins after at most five minutes. The keeper then opens one position per order with `OpenPositionsForOrders`, written by the order and held by the buyer, at the quoted price; the net premium goes to the order's escrow. If the winner's side fails, the server falls back to the next best quote, at most three times, until `handout_end`.
+
+**Lock.** From the deadline until its pooled fill, or until the lock ends, a due order is locked:
+
+- a withdrawal of the mint the order sells takes only what was deposited after the deadline;
+- the owner cannot close the order;
+- deposits, the other mint and `paused` are free;
+- new terms wait and apply in the order's next round. They also wait while the order has a position that has not expired.
+
+**Instant fill.** An order that is not locked can be sold on its own (`pooled: false`), for example after its creation, after a deposit, or when it got no pooled fill in its round. An instant fill needs the asset's minimum size. The program refuses an instant fill of a locked order and a pooled fill of an order that is not locked.
+
+**Settlement.** A position a standing order writes has the `ORDER_WRITER` flag (`0x08`). At expiry it settles into the escrow like any other, and the settlement or liquidation emits `StandingOrderPaid { order, account, mint, amount }`. Out of the money, the collateral returns to the escrow and the order continues. If a position is exercised, the order is finished: once no position is live, the protocol closes it and pays both escrows and the rent to the owner. The owner can also close the order when no position is live and it is not locked.
 
 ## What an RFQ does
 
