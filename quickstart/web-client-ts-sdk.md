@@ -10,7 +10,7 @@ Wire messages, errors and enums are in [`../reference/taker-api.md`](../referenc
 npm install @acta-markets/ts-sdk
 ```
 
-This guide covers version 0.13.0. It speaks WS protocol `1.0.0`. It targets the program deployed to devnet on 2026-12-13. Mainnet runs the earlier program until it is upgraded; use 0.12.0 there. Both networks use the same program ID. `GET /api/v1/venue` returns the authoritative `program_id`. Refer to opcodes and errors by name, not by number. Use the generated constants exported from `@acta-markets/ts-sdk`: `*_DISCRIMINATOR` for opcodes, `ACTA_CONTRACT_ERROR__*` for errors. The package README and changelog cover the vault builders.
+This guide covers version 0.13.1. It speaks WS protocol `1.0.0`. It targets the program deployed to devnet on 2026-12-13. Mainnet runs the earlier program until it is upgraded; use 0.12.0 there. Both networks use the same program ID. `GET /api/v1/venue` returns the authoritative `program_id`. Refer to opcodes and errors by name, not by number. Use the generated constants exported from `@acta-markets/ts-sdk`: `*_DISCRIMINATOR` for opcodes, `ACTA_CONTRACT_ERROR__*` for errors. The package README and changelog cover the vault builders.
 
 The wire is closed. The client does not dispatch a frame that lacks a required field or carries an unknown enum value. A message whose type the SDK does not know is reported on the `unknownMessage` event. A value that may be absent is a nullable field. Wire addresses are validated when a frame is decoded. `server_now_at_ms` and `sent_at_ms` use milliseconds, and `expires_at` uses Unix seconds.
 
@@ -529,8 +529,9 @@ Rules:
   - a withdrawal of the mint the order sells takes only what you deposited after the deadline;
   - close is refused;
   - deposits and the other mint are free.
-- **Updates.** `paused` applies at once. If the order is locked or has a position that has not
-  expired, new terms wait and apply in the order's next round.
+- **Updates.** `paused` applies at once, but you cannot pause a locked order (`OrderLocked`). If
+  the order is locked or has a position that has not expired, new terms wait and apply in the
+  order's next round.
 - **Instant fills.** Outside a lock, the order can be filled on its own (for example, after you
   create it or deposit). Such a fill needs the asset's minimum size.
 - **Exercise.** If a position is exercised, the protocol closes the order when no position is

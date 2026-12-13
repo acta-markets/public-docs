@@ -1,5 +1,41 @@
 # Protocol changelog
 
+## 2026-12-14: precise error codes, the protocol fee rounds up
+
+The program and the SDKs change; the WS protocol string stays `1.0.0`. SDKs: `acta-maker-sdk`
+0.16.1 and `@acta-markets/ts-sdk` 0.13.1.
+
+**Errors.** Each check returns the error for its exact failure. A failure that returned a general
+code, for example `InvalidAccountData` (1004), can now return a specific one. Match errors by name
+(`ACTA_CONTRACT_ERROR__*` in the TS SDK), not by number.
+
+- New codes 1129-1150: `UnknownInstruction`, `InvalidFlag`, `ZeroAmount`, `ZeroAddress`,
+  `InvalidFeeBps`, `InvalidMask`, `NonZeroPadding`, `InvalidScheduleParams`, `InvalidOrderTerms`,
+  `InvalidOrderSlot`, `InvalidPositionTerms`, `UnwrapNotAllowed`, `NotTimelocked`,
+  `PendingActionTooLarge`, `UnsupportedCalculationVersion`, `InvalidSwapSelector`,
+  `VaultUpdateNoChange`, `NotWritable`, `TokenOwnerMismatch`, `TransferAmountMismatch`,
+  `DestinationBlocked`, `NotOrderOwner`.
+- Renamed, the code stays: `InvalidInstructionData` is `InvalidDataLength` (1027),
+  `VaultInvalidStateEncoding` is `VaultStateInconsistent` (1058), `VaultAccountMismatch` is
+  `AccountMismatch` (1072), `VaultUnsupportedMint` is `UnsupportedMint` (1080),
+  `VaultUnsupportedTokenAccount` is `UnsupportedTokenAccount` (1083), `VaultPythFeedMissing` is
+  `VaultPriceRouteMissing` (1099).
+- Removed: `VaultArithmeticOverflow` (1069). The program returns `MathOverflow` (1028).
+- An unassigned opcode (51-54, 62, 77-80, 83-85, 94) or empty instruction data fails with
+  `UnknownInstruction` (1129). A wrong data length fails with `InvalidDataLength` (1027).
+
+**Fees.** The protocol fee rounds up: `ceil(amount × bps / 10000)` for the premium rate and for
+the volume rate. A fee can be 1 atom higher, and a net premium 1 atom lower, than before.
+`Terms::fee` (Rust) and `computeUserPriceFromGross` and `previewFill` (TS) use the same rule. See
+[Protocol flow](protocol-flow.md).
+
+**Standing orders.** Pausing a locked order fails with `OrderLocked` (1126). A pause byte above 1
+fails with `InvalidFlag` (1130). Settling a position that a standing order wrote with the unwrap
+flag fails with `UnwrapNotAllowed` (1140); the proceeds stay in the order's escrow.
+
+**Vaults.** A withdrawal whose payout rounds to zero returns its shares to the holder and closes
+the request (`VaultWithdrawalSharesReturned`). Before, it burned the shares and paid nothing.
+
 ## 2026-12-13: six open instructions, weekly standing-order rounds
 
 Breaking on chain and on the wire; the protocol string stays `1.0.0`. Released on devnet with

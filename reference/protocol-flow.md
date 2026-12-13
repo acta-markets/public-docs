@@ -215,16 +215,18 @@ gross_premium = scaled_quote_amount(|price|, quantity)
 notional = scaled_quote_amount(strike, quantity)          (single option)
          = writer lock + holder lock                       (cash package)
          = scaled_quote_amount(K2, quantity)               (collar)
-volume_fee = floor(notional * protocol_fee_bps_volume / 10_000)
+volume_fee = ceil(notional * protocol_fee_bps_volume / 10_000)
 
 single option:
-  price_after_premium_fee_bps = |price| - floor(|price| * protocol_fee_bps_premium / 10_000)
+  price_after_premium_fee_bps = |price| - ceil(|price| * protocol_fee_bps_premium / 10_000)
   premium_fee = gross_premium - scaled_quote_amount(price_after_premium_fee_bps, quantity)
   fee_total   = min(premium_fee, volume_fee)
 cash package, collar:
   fee_total   = volume_fee
 
 net_premium = max(gross_premium - fee_total, 0)   (what the receiver gets)
+
+Both fee rates round up (`ceil`), so rounding never favours a trader.
 payer_sends = net_premium + fee_total              (= max(gross_premium, fee_total))
 ```
 
