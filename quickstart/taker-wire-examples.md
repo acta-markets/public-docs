@@ -4,7 +4,7 @@ Payloads illustrate wire shapes. Replace abbreviated IDs, addresses, signatures 
 
 Concrete JSON for a full taker session and the common branch scenarios. Message shapes and field semantics are in [`../reference/taker-api.md`](../reference/taker-api.md). The narrative walkthrough is in [`taker-quickstart.md`](taker-quickstart.md).
 
-Pubkeys and mints are base58. `order_id` is 64 hex characters, with an optional `0x`. Amounts are `u64` [decimal strings](../reference/ws-common.md#numbers). Prices and strikes are `1e9`-scaled. `quantity` is in underlying atoms. Premiums and collateral are quote atoms. Timestamps are Unix seconds unless the field name ends in `_ms`. Placeholders such as `MarketPdaBase58` stand in for real base58 values.
+Pubkeys and mints are base58. `order_id` is 64 hex characters, with an optional `0x`. Amounts are `u64` [decimal strings](../reference/ws-common.md#numbers): prices and strikes are `1e9`-scaled, `quantity` is in underlying atoms, premiums and collateral are quote atoms. Timestamps are Unix seconds unless the field name ends in `_ms`. Placeholders such as `MarketPdaBase58` stand in for real base58 values.
 
 Every frame carries all its fields. A value that may be absent is a nullable field, and state-dependent shapes are tagged unions.
 
@@ -100,7 +100,7 @@ For takers `expires_at` is a number and `role` is `{ "type": "taker" }`. Persist
 
 ### 4) Snapshot (server -> client)
 
-Sent automatically after `AuthSuccess`. `markets` lists the active markets in the `MarketInfo` shape. `shapes` lists what the pair allows on the market: `physical_single`, `collar`, and cash packages of `cash.min_legs` to `cash.max_legs` legs. In a cash package, every `|ratio|` is at most `cash.max_ratio`. For no cash packages, `cash` is `none`. `settlement` is `{ "type": "pending" }` until the market settles, then `{ "type": "fixed", "price" }`. Fetch full descriptors (step 5) before creating an RFQ.
+Sent automatically after `AuthSuccess`. `markets` lists the active markets in the `MarketInfo` shape. `shapes` lists what the pair allows on the market: `physical_single`, `collar`, and cash packages of `cash.min_legs` to `cash.max_legs` legs with every `|ratio|` at most `cash.max_ratio` (`cash` is `none` for no cash packages). `settlement` is `{ "type": "pending" }` until the market settles, then `{ "type": "fixed", "price" }`. Fetch full descriptors (step 5) before creating an RFQ.
 
 ```json
 {
@@ -277,7 +277,7 @@ Every field is required. `underlying_mints` and `quote_mints` are `{ "type": "al
 }
 ```
 
-`Reply` `accepted` comes first, then `RfqCreated`. `rfq_id` is the id of the RFQ on the server. `request_id` only matches the reply to the request. If you send the same `request_id` again, you get the same `RfqCreated`. If the RFQ already ended, `RfqUpdate` `closed` follows. `order_options` is what makers can quote. For a single physical option it is `{ "type": "ladder", "strikes" }`. This is a strike ladder of the same kind and side. Its first strike is the requested strike. Here it holds one strike.
+`Reply` `accepted` comes first, then `RfqCreated`. `rfq_id` is the server's id for the RFQ; `request_id` only correlates. Resending the same `request_id` returns the same `RfqCreated`, followed by `RfqUpdate` `closed` if the RFQ already ended. `order_options` is what makers may quote. For a single physical option it is `{ "type": "ladder", "strikes" }`, a strike ladder of the same kind and side whose first strike is the requested one; here it holds one strike.
 
 ### 8) QuoteReceived (streamed, 0..N)
 
@@ -480,7 +480,7 @@ After the position is projected, the session receives the full row. No subscript
 
 ## Cash package session
 
-A put spread on a market whose `shapes` allow two-leg cash packages. The strikes are multiples of the underlying's `strike_tick`. The taker sells the 130/140 put spread on 5 SOL, `put 130 +1, put 140 -1`. Its worst case is 10 per unit. Thus it locks 50 USDC.
+A put spread on a market whose `shapes` allow two-leg cash packages. The strikes are multiples of the underlying's `strike_tick`. The taker sells the 130/140 put spread on 5 SOL, `put 130 +1, put 140 -1`: its worst case is 10 per unit, so it locks 50 USDC.
 
 ### RfqRequest
 
@@ -546,7 +546,7 @@ A put spread on a market whose `shapes` allow two-leg cash packages. The strikes
 
 ### QuoteReceived
 
-The price `-1.2` is negative. The taker receives 1.2 per unit. The maker pays and holds the spread on chain. A cash package pays the volume fee: 10 bps on the 10-per-unit notional. Thus `net_price` is `-1.19`.
+The price `-1.2` is negative: the taker receives 1.2 per unit, and the maker, who pays, holds the spread on chain. A cash package pays the volume fee, 10 bps on the 10-per-unit notional, so `net_price` is `-1.19`.
 
 ```json
 {
@@ -756,7 +756,7 @@ Only a locally proven-unforwarded failure may reopen an eligible RFQ with `reaso
 
 Refresh the reopened RFQ and select a currently available quote. Rollback discards the winning quote; do not replay its old `order_id`. `available.reason` is an enum: `signature_timeout`, `tx_failed`, `tx_build_failed`. The `failed` `reason` is `{ type, message }`: branch on `type`, show `message`, and do not re-accept.
 
-Reconcile by `order_version`: accepted is `1`, submitted `2`, failed `3`, confirmed `4`. Drop an update only if its version is lower than the version that you hold. `confirmed` and `failed` both end the order.
+Reconcile by `order_version`: accepted is `1`, submitted `2`, failed `3`, confirmed `4`; drop an update only if its version is lower than the one you hold. `confirmed` and `failed` both end the order.
 
 ### Submission failure with delivery
 
@@ -799,7 +799,7 @@ Treat the order as not executed only if every submission you made returned `not_
 }
 ```
 
-`reason` is `expired`, `taker_cancelled`, `filled`, `market_expired`, `no_eligible_makers` or `server_shutdown`. `no_eligible_makers` means that no maker could receive the RFQ. No maker subscribed, or the server skipped every maker for caps or custody. Thus the server closes the RFQ at once, not at its timeout. `server_shutdown` means that a graceful server stop closed the RFQ before its order got to the keeper.
+`reason` is `expired`, `taker_cancelled`, `filled`, `market_expired`, `no_eligible_makers` or `server_shutdown`. `no_eligible_makers` means no maker could receive the RFQ (none subscribed, or every one skipped for caps or custody), so the server closes it at once instead of at its timeout. `server_shutdown` means a graceful server stop closed it before its order reached the keeper.
 
 ### Invite gating (closed mainnet only)
 
@@ -927,7 +927,7 @@ Subscriptions and in-flight state are not replayed. Re-authenticate, resubscribe
 }
 ```
 
-Merge each row into your position store by `pda`. Keep the row only if its `revision` is newer than the stored row.
+Merge each row into your position store by `pda`, and keep it only if its `revision` is newer than the stored row.
 
 ---
 

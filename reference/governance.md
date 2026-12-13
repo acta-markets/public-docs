@@ -91,7 +91,7 @@ Settlement and liquidation are permissionless. Any signer may settle a position 
 | Start vault emergency unwind (`EmergencyStartUnwind`, irreversible) | Cold | Immediate |
 | Migrate legacy accounts (`MigrateAccounts` op 62): close a retired `VaultPolicy` to cold, copy a retired `VaultDelegate`'s rights into its vault and close it to the vault's governance, extend a `PriceRoute` without its reserved tail | Cold | Immediate |
 | Withdraw protocol fees | Hot wallet | Immediate |
-| Open position (`OpenPosition`/`OpenStructure` op 7; vault variants ops 41, 42, 61, 82) | Hot wallet + taker tx signer + maker Ed25519 quote | Immediate; rejected while paused |
+| Open position (`OpenPosition` op 7, `OpenStructure` op 77; vault variants ops 41, 42, 61, 78, 79, 80) | Hot wallet + taker tx signer + maker Ed25519 quote | Immediate; rejected while paused |
 | Settle position (every package) | Permissionless | After market finalization |
 | Liquidate position (physical only) | Permissionless | After finalization; ITM + unfunded |
 

@@ -1,8 +1,8 @@
 # Acta Maker Wire Examples
 
-Payloads illustrate wire shapes. Replace abbreviated signatures and past timestamps with real values. Request, session and RFQ IDs must be UUIDs. Order IDs must decode to 32 bytes. Do not send these examples unchanged as transactions.
+Payloads illustrate wire shapes. Replace abbreviated signatures and past timestamps with real values; request/session/RFQ IDs must be UUIDs and order IDs must decode to 32 bytes. These examples are not transactions to send unchanged.
 
-Every frame is closed. All fields are present. A value that can be absent is a nullable field. A shape that depends on state is a tagged union. The field reference is in [`../reference/maker-api.md`](../reference/maker-api.md).
+Every frame is closed: all fields are present, a value that may be absent is a nullable field, and state-dependent shapes are tagged unions. The field reference is in [`../reference/maker-api.md`](../reference/maker-api.md).
 
 Example clock: the session starts at Unix time `1710000000`. The venue window from `Welcome` is `min_quote_validity_seconds = 60` and `settlement_buffer_seconds = 50`.
 
@@ -129,7 +129,7 @@ The server verifies the signature by `quote_signing` key.
 }
 ```
 
-`shapes` lists what the pair allows on this market: single physical options, collars, and cash packages of `cash.min_legs` to `cash.max_legs` legs. In a cash package, every `|ratio|` is at most `cash.max_ratio`. For no cash packages, `cash` is `none`.
+`shapes` lists what the pair allows on this market: single physical options, collars, and cash packages of `cash.min_legs` to `cash.max_legs` legs with every `|ratio|` at most `cash.max_ratio` (`cash` is `none` for no cash packages).
 
 ### 5) Subscribe
 
@@ -234,7 +234,7 @@ The server verifies the signature by `quote_signing` key.
 }
 ```
 
-`price` is per package unit and scaled by 1e9. Its sign is from the side of the taker. Here the taker writes the call. Thus the taker receives, and the price is negative. The order ID is `sha256` of a 182-byte [preimage](../reference/maker-api.md#order-id-preimage) for a single physical option.
+`price` is per package unit, scaled by 1e9, signed from the taker's side: the taker writes the call here, so it receives and the price is negative. The order ID is `sha256` of a 182-byte [preimage](../reference/maker-api.md#order-id-preimage) for a single physical option.
 
 ```json
 {
@@ -377,11 +377,11 @@ The winning maker receives `RfqUpdate` `closed`, then `QuoteUpdate` `filled`, wh
 }
 ```
 
-With a premium fee of 50 bps and a volume fee of 10 bps, the gross premium is 5000000 quote atoms. The premium fee is 25000 and the volume fee is 160000. The protocol fee is the smaller one, so the taker received `5000000 - 25000 = 4975000`. The maker paid the receiver's `4975000` plus the fee, so its row reads `premium_atoms` `5000000`. Apply the row only if its `revision` is newer than the stored revision for the same `pda`. To get the amounts before the row arrives, calculate them locally. The procedure is in [Collateral, fees and settlement](../reference/maker-api.md#collateral-fees-and-settlement).
+With a premium fee of 50 bps and a volume fee of 10 bps, the gross premium is 5000000 quote atoms. The premium fee is 25000 and the volume fee is 160000. The protocol fee is the smaller one, so the taker received `5000000 - 25000 = 4975000`. The maker paid the receiver's `4975000` plus the fee, so its row reads `premium_atoms` `5000000`. Apply the row only if its `revision` is newer than the stored one for the same `pda`. To have the amounts before the row arrives, compute them locally as described under [Collateral, fees and settlement](../reference/maker-api.md#collateral-fees-and-settlement).
 
 ## Cash package session
 
-A cash package RFQ carries its legs in `terms`, from the side of the taker. Here the taker sells the 100/120 call spread. `order_options` is `{ "type": "exact" }`: the quote repeats the `terms` exactly. A cash package locks and settles in the quote mint.
+A cash package RFQ carries its legs in `terms`, from the taker's side; here the taker sells the 100/120 call spread. `order_options` is `{ "type": "exact" }`: the quote repeats the `terms` exactly. A cash package locks and settles in the quote mint.
 
 ```json
 {
@@ -449,11 +449,11 @@ A cash package RFQ carries its legs in `terms`, from the side of the taker. Here
 }
 ```
 
-The order ID is `sha256` of a 224-byte preimage. The price is negative. Thus you pay, and you hold the spread on chain. The program accepts this, because you can gain up to 20 per unit and you pay 5. The taker locks its worst case: `20000000` quote atoms for 1 SOL with 9 and 6 decimals. You lock nothing. The gross premium is `5000000`. The volume fee at 10 bps on both locks is 20000. The taker gets 4980000 net.
+The order ID is `sha256` of a 224-byte preimage. The price is negative, so you pay and hold the spread on chain; the program admits it because you can gain up to 20 per unit and pay 5. The taker locks its worst case, `20000000` quote atoms for 1 SOL with 9 and 6 decimals; you lock nothing. The gross premium is `5000000`, the volume fee at 10 bps on both locks is 20000, and the taker nets 4980000.
 
 A cash put is a one-leg cash package, `{ "settlement": "cash", "legs": [{ "kind": "put", "strike": "150000000000", "ratio": 1 }] }` for a taker who buys it.
 
-Cash packages go from `open` to `settled` only. A settled row carries the cash result in `state.settlement`. `side` holds your own legs, your signed `premium` and your `collateral`:
+Cash packages go from `open` to `settled` only. A settled row carries the cash result in `state.settlement`, and `side` holds your own legs, your signed `premium` and your `collateral`:
 
 ```json
 {
@@ -959,7 +959,7 @@ On success the old order ends first, then the new order gets `live`, both at the
 }
 ```
 
-The server rejects this submission if it already knows the `order_id`. If you already hold that order live or selected, the order keeps its state:
+An `order_id` the server already knows is rejected for this submission; if you already hold that order live or selected, it keeps its state:
 
 ```json
 {
@@ -1050,7 +1050,7 @@ There is no batch-level answer: each quote gets its own `QuoteUpdate`, `live` or
 }
 ```
 
-The server reserves capacity for every live quote. Thus the server refuses a quote beyond your balance or limits here, not at fill. `rejected` refuses this submission and carries no `rfq_version`.
+The server reserves capacity for every live quote, so a quote beyond your balance or limits is refused here, not at fill. `rejected` refuses this submission and carries no `rfq_version`.
 
 ### RfqSkipped
 
@@ -1068,7 +1068,7 @@ The server reserves capacity for every live quote. Thus the server refuses a quo
 }
 ```
 
-The caps filter runs before broadcast and does not know the premium. An empty balance in the quote mint of the RFQ gives `maker_balance_empty { mint }`.
+The caps filter runs before broadcast and knows no premium; an empty balance in the RFQ's quote mint is `maker_balance_empty { mint }`.
 
 ### CheckQuote
 
@@ -1123,7 +1123,7 @@ A refusal is `{ "type": "rejected", "cap_detail": <CapError> }`.
 }
 ```
 
-Sent after the server applied the cancel. Every order that it removed ends with its own `QuoteUpdate` `cancelled`, `reason` `requested`. If no such update comes, the server removed no orders. It does not only mean that the command is in a queue. Selected or executing obligations can stay.
+Sent after the server applied the cancel. Every order it removed ends with its own `QuoteUpdate` `cancelled`, `reason` `requested`; none means no orders were removed, not merely that the command was queued. Selected/executing obligations may remain.
 
 ### QuoteUpdate live (rank change)
 

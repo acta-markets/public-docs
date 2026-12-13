@@ -1,12 +1,12 @@
 # Acta Taker Quickstart
 
-This page shows the JSON-layer path for a taker. The taker authenticates, discovers markets, opens an RFQ for a package of option legs, accepts a quote, signs the sponsored transaction and tracks the position. The walkthrough does not depend on a language. A TypeScript SDK wraps the same flow in [`web-client-ts-sdk.md`](web-client-ts-sdk.md).
+JSON-layer path for a taker: auth, discover markets, open an RFQ for a package of option legs, accept a quote, sign the sponsored transaction, and track the resulting position. This is the language-neutral protocol walkthrough. A TypeScript SDK wraps the same flow in [`web-client-ts-sdk.md`](web-client-ts-sdk.md).
 
 The message catalogue is in [`../reference/taker-api.md`](../reference/taker-api.md). Units and envelopes are in [`../reference/ws-common.md`](../reference/ws-common.md). Trade mechanics and settlement are in [`../reference/protocol-flow.md`](../reference/protocol-flow.md). Onboarding is in [`../reference/sandbox.md`](../reference/sandbox.md).
 
-A taker needs a Solana wallet keypair. There is no registration and no on-chain setup step. Any wallet can open RFQs. Rate limits apply, and closed mainnet requires an invite (see [Invite gating](#invite-gating-closed-mainnet)).
+A taker needs a Solana wallet keypair. There is no registration and no on-chain setup step: any wallet can open RFQs (rate-limited, and invite-gated on closed mainnet; see [Invite gating](#invite-gating-closed-mainnet)).
 
-The wire is closed. Every frame contains every field. A value that can be absent is a nullable field. A shape that depends on state is a tagged union. The server rejects missing fields, unknown message types and unknown enum values.
+The wire is closed. Every field is present on every frame, a value that may be absent is a nullable field, and state-dependent shapes are tagged unions. The server rejects missing fields, unknown message types and unknown enum values.
 
 ---
 
@@ -33,13 +33,13 @@ The first message from the client is `Hello`. The server accepts only `protocol_
 }
 ```
 
-`protocol_version`, `on_disconnect`, `client_name` and `client_version` are all required. `Hello` accepts no other fields. `on_disconnect` is `cancel_quotes` or `keep_quotes`. It sets what the server does with the quotes of a maker when the maker disconnects.
+`protocol_version`, `on_disconnect`, `client_name` and `client_version` are all required, and `Hello` accepts no other fields. `on_disconnect` is `cancel_quotes` or `keep_quotes`; it sets how a maker's quotes are handled on disconnect.
 
-The server responds with `Welcome`. Use `server_now_at_ms` for clock sync. `min_quote_validity_seconds` and `settlement_buffer_seconds` give the quote window of the venue. Taker auth is lazy. You can authenticate immediately, or wait until the first action that needs auth. Discovery (`GetMarkets`, `GetMarketDescriptors`, `GetTokenCaps`, `GetIndicativePrices` and others) works before auth. See "Authentication requirements" in [`../reference/taker-api.md`](../reference/taker-api.md).
+The server responds with `Welcome`. `server_now_at_ms` is for clock sync, and `min_quote_validity_seconds` and `settlement_buffer_seconds` are the venue's quote window. Taker auth is lazy: you can authenticate immediately, or wait until the first authenticated action. Discovery (`GetMarkets`, `GetMarketDescriptors`, `GetTokenCaps`, `GetIndicativePrices` and others) works before auth; see "Authentication requirements" in [`../reference/taker-api.md`](../reference/taker-api.md).
 
 ### Fresh sign
 
-1. Send `StartAuth` with your wallet pubkey. The server replies with `AuthRequest`. `AuthRequest` carries a challenge string. The taker challenge includes a `Wallet:` line:
+1. Send `StartAuth` with your wallet pubkey. The server replies with `AuthRequest`, which carries a challenge string. The taker challenge includes a `Wallet:` line:
 
 ```
 Acta RFQ Authentication
@@ -67,7 +67,7 @@ Issued At: {RFC3339_timestamp}
 }
 ```
 
-The server verifies the signature directly against `pubkey`. Auth must finish in 15 seconds or less after the challenge. With the default limit, the server accepts three failed attempts. On the fourth failed attempt, the server closes the connection. On success, the server sends `AuthSuccess { session_id, expires_at, role }`. For a taker, `role` is `{ "type": "taker" }`. Then the server sends `Snapshot`.
+The server verifies the signature directly against `pubkey`. Auth must finish in 15 seconds or less after the challenge. With the default limit, the server accepts three failed attempts. On the fourth failed attempt, the server closes the connection. On success, the server sends `AuthSuccess { session_id, expires_at, role }` (`role` is `{ "type": "taker" }` for a taker), then `Snapshot`.
 
 ### Session resume
 
@@ -77,7 +77,7 @@ The server verifies the signature directly against `pubkey`. Auth must finish in
 { "type": "ResumeAuth", "data": { "session_id": "60459575-ed18-48e7-a297-83f8491a67d3" } }
 ```
 
-If the session is valid, the server returns `AuthSuccess`. If the session is invalid, expired or revoked, the server returns `AuthError { reason: "session_expired", message }`. Then use the fresh-sign flow. A session has a default TTL of 24h. The TTL slides, with a cap of 7 days. A session survives disconnects. A failed `ResumeAuth` counts toward the three-attempt limit.
+If the session is valid, the server returns `AuthSuccess`. If the session is invalid, expired or revoked, the server returns `AuthError { reason: "session_expired", message }`. Then use the fresh-sign flow. Sessions have a 24h default TTL (sliding, capped at 7 days) and survive disconnects. A failed `ResumeAuth` counts toward the three-attempt limit.
 
 ## Discovery
 
@@ -131,11 +131,11 @@ Fetch market metadata before opening an RFQ. `GetMarketDescriptors` returns the 
 }
 ```
 
-Query requests require `request_id`. Responses echo it. Discovery returns tradable markets only. Cache the descriptors. Read them again when an authenticated session receives `ReferenceChanged`. `ReferenceChanged` also covers a market that passes its trading cutoff. Before auth, or without WebSocket, read `GET /api/v1/tokens` and `GET /api/v1/markets` with `If-None-Match` (see [HTTP API](../reference/http-api.md#reference-data)).
+Query requests require `request_id`, and responses echo it. Discovery returns tradable markets only. Cache descriptors and re-read them when an authenticated session receives `ReferenceChanged`, which also covers a market passing its trading cutoff. Before auth, or without WebSocket, read `GET /api/v1/tokens` and `GET /api/v1/markets` with `If-None-Match` (see [HTTP API](../reference/http-api.md#reference-data)).
 
 ### Which packages a market offers
 
-Each market row carries `shapes`. `shapes` tells what the pair allows on the market:
+Each market row carries `shapes`, what the pair allows on the market:
 
 ```json
 { "physical_single": true, "collar": false, "cash": { "type": "legs", "min_legs": 1, "max_legs": 2, "max_ratio": 1 } }
@@ -143,13 +143,13 @@ Each market row carries `shapes`. `shapes` tells what the pair allows on the mar
 
 - `physical_single`: one physical option, written or bought.
 - `collar`: a physical collar.
-- `cash`: `{ "type": "none" }`, or `{ "type": "legs", min_legs, max_legs, max_ratio }`. The second form allows cash packages of `min_legs..=max_legs` legs. Every `|ratio|` is at most `max_ratio`. The limits are `1 <= min_legs <= max_legs <= 4` and `1 <= max_ratio <= 4`.
+- `cash`: `{ "type": "none" }`, or `{ "type": "legs", min_legs, max_legs, max_ratio }`: cash packages of `min_legs..=max_legs` legs with every `|ratio|` at most `max_ratio`; `1 <= min_legs <= max_legs <= 4`, `1 <= max_ratio <= 4`.
 
-Every package goes to the one market of its pair and expiry. Some markets open nothing, for example a market created before structures (on-chain `position_types` `0`). While such a market can still hold positions, it stays in HTTP `/api/v1/markets?active=false`, with `status` `closed` and empty `shapes`. Its positions settle as usual. Nothing new opens on it. WS `Snapshot` and `Markets` list only `active` markets, so they do not show it. An RFQ for a package that the market does not allow fails with `package_not_allowed`.
+Every package goes to the one market of its pair and expiry. A market that opens nothing, such as one created before structures (on-chain `position_types` `0`), stays in HTTP `/api/v1/markets?active=false` with `status` `closed` and empty `shapes` while it can still hold positions. Its positions settle as usual, and nothing new opens on it. WS `Snapshot` and `Markets` list only `active` markets, so they leave it out. An RFQ for a package the market does not allow fails with `package_not_allowed`.
 
-> **Size rules.** `size_rule = { min_size, max_size, step }` is in underlying atoms. Its key is the underlying mint. A valid `quantity` satisfies `min_size <= quantity <= max_size` and `(quantity - min_size) % step == 0`. If the underlying mint of a market has no rule, the server rejects `RfqRequest` with `missing_size_rule_for_underlying_mint`. If any active market has no rule, `GetMarketDescriptors` and `GetTokens` fail the whole request. `GetTokens` returns the same rule on each underlying token.
+> **Size rules.** `size_rule = { min_size, max_size, step }` is in underlying atoms, keyed by underlying mint. A valid `quantity` satisfies `min_size <= quantity <= max_size` and `(quantity - min_size) % step == 0`. If a market's underlying mint has no configured rule, `RfqRequest` is rejected with `missing_size_rule_for_underlying_mint`. `GetMarketDescriptors` and `GetTokens` fail the whole request if any active market lacks a rule. `GetTokens` returns the same rule on each underlying token.
 
-> **Strike tick.** An underlying token carries `strike_tick`. Like strikes, it is `1e9`-scaled. Every leg strike must be a multiple of it. If not, the RFQ fails with `invalid_strikes`.
+> **Strike tick.** An underlying token carries `strike_tick`, `1e9`-scaled like strikes. Every leg strike must be a multiple of it, or the RFQ fails with `invalid_strikes`.
 
 ## The RFQ flow
 
@@ -161,7 +161,7 @@ RfqRequest -> RfqCreated -> QuoteReceived (0..N) -> AcceptQuote
 
 ### 1. Open the RFQ
 
-`terms` is the package that you get: `settlement` (`cash` or `physical`) and one to four legs `{ kind, strike, ratio }`. A positive `ratio` means that you are long the leg. To sell a package, negate its legs. To exercise a bought single option, you must make a deposit before expiry. A cash package needs no deposit.
+`terms` is the package you get: `settlement` (`cash` or `physical`) and one to four legs `{ kind, strike, ratio }`. A positive `ratio` means you are long the leg; selling a package is its legs negated. A bought single option needs a deposit before expiry to exercise; a cash package needs none.
 
 | Package | `settlement` | `legs` |
 |---|---|---|
@@ -173,9 +173,9 @@ RfqRequest -> RfqCreated -> QuoteReceived (0..N) -> AcceptQuote
 | Sell a put spread | `cash` | `put 130 +1, put 140 -1` |
 | Iron condor, sold | `cash` | `put 120 +1, put 130 -1, call 160 -1, call 170 +1` |
 
-On the wire, strikes are `1e9`-scaled decimal strings (`"136000000000"`). In a cash package, the call ratios must sum to zero, and the payoff must not be constant. A collar is a `put K1` and a `call K2` with opposite ratios `±1` and `K1 < K2`. Legs can arrive in any order. The server sorts them.
+Strikes are `1e9`-scaled decimal strings on the wire (`"136000000000"`). A cash package needs call ratios summing to zero and a payoff that is not constant; a collar is a `put K1` and a `call K2` with opposite ratios `±1` and `K1 < K2`. Legs may arrive in any order; the server sorts them.
 
-For every package, `quantity` is in underlying atoms. It must satisfy `size_rule`. If a UI collects a quote amount (for example USDC), convert the amount and snap it to the size rule. See [Quantity and collateral by product](../reference/ws-common.md#quantity-and-collateral-by-product). When the wallet sends the RFQ, it must hold the [full collateral](../reference/taker-api.md#rfqrequest-taker---server).
+`quantity` is always in underlying atoms, for every package, and must satisfy `size_rule`. For a UI that collects a quote amount (for example USDC), convert it and snap it to the size rule: see [Quantity and collateral by product](../reference/ws-common.md#quantity-and-collateral-by-product). The wallet must hold the [full collateral](../reference/taker-api.md#rfqrequest-taker---server) when it sends the RFQ.
 
 ```json
 {
@@ -199,13 +199,13 @@ For every package, `quantity` is in underlying atoms. It must satisfy `size_rule
 }
 ```
 
-`request_id` is required. It is also the idempotency key. It is not the RFQ id. The server answers with `Reply { request_id, result }`. The result is `accepted`, or `error { error, delivery }`. After `accepted`, the server sends `RfqCreated { rfq_id, rfq_version, terms, request_id, expires_at, created_at, order_options }`. `rfq_id` is the id of the RFQ on the server. The server also broadcasts the RFQ to eligible makers. `order_options` is the list of `terms` that makers can quote. For a single physical option, it is a strike ladder of the same kind and side. For every other package, it holds exactly your `terms`.
+`request_id` is required and is also the idempotency key; it is not the RFQ id. The server answers with `Reply { request_id, result }`: `accepted`, or `error { error, delivery }`. After `accepted` it sends `RfqCreated { rfq_id, rfq_version, terms, request_id, expires_at, created_at, order_options }`, where `rfq_id` is the server's id for the RFQ, and broadcasts the RFQ to eligible makers. `order_options` is the list of `terms` makers may quote. For a single physical option it is a strike ladder of the same kind and side; for every other package it holds exactly your `terms`.
 
-If you send the same `request_id` again, the server creates nothing new. It returns the same `RfqCreated`. If the RFQ already ended, `RfqUpdate` `closed` follows. The server remembers the id while it keeps the RFQ (`closed_rfq_ttl` after the close). An Active RFQ closes when your connection drops.
+Resending the same `request_id` creates nothing new: the server returns the same `RfqCreated`, followed by `RfqUpdate` `closed` if the RFQ already ended. It remembers the id while it retains the RFQ (`closed_rfq_ttl` after the close). An Active RFQ closes when your connection drops.
 
 ### 2. Collect quotes
 
-Makers stream `QuoteReceived`. Each quote is firm. `order_id` binds each quote by hash:
+Makers stream `QuoteReceived`. Each quote is firm and hash-bound through `order_id`:
 
 ```json
 {
@@ -232,18 +232,18 @@ Makers stream `QuoteReceived`. Each quote is firm. `order_id` binds each quote b
 }
 ```
 
-- `terms` is the `terms` of the RFQ. For a single physical option, it can also be the same kind and side at one of `order_options.strikes`. That is the strike ladder, and its first strike is yours. Every other package has `order_options` `{ "type": "exact" }`.
-- `price` is the gross premium per package unit. It is `1e9`-scaled and signed. If it is positive, you pay. If it is negative, you receive. Lower is better for you. Use it with `order_id` for all order operations.
-- `net_price` is a display estimate of the same price after the protocol fee. The program calculates the authoritative amount on chain at open. The position row shows it as `premium_atoms`.
+- `terms` is the RFQ's `terms`, or for a single physical option the same kind and side at one of `order_options.strikes`, the strike ladder whose first strike is yours. Every other package has `order_options` `{ "type": "exact" }`.
+- `price` is the gross premium per package unit, `1e9`-scaled and signed: positive, you pay; negative, you receive. Lower is better for you. Use it with `order_id` for all order operations.
+- `net_price` is a display estimate of the same price after the protocol fee. The authoritative amount is computed on chain at open and appears as `premium_atoms` on the position row.
 
-You pick the winner. The ranking of the server is only advice. One quote fills the full quantity. There are no partial fills.
+You pick the winner; the server's ranking is advisory. One quote fills the full quantity, with no partial fills.
 
 ### Collateral and premium
 
-- Single option: a written call locks `quantity` underlying. A written put locks the strike notional. A bought option locks nothing at open. To exercise it, the holder funds it before expiry.
-- Cash package: at open, each side locks its own worst case in quote. At expiry, the payoff `Σ ratio × intrinsic` moves between the two locks. Each side keeps the rest. The package goes Open -> Settled. It never gets funding and is never liquidated.
-- Collar: the side that is long the put locks `quantity` underlying. The other side locks the notional at `K1`. Below `K1`, the put is exercised. Between the strikes, both sides get their deposits back. Above `K2`, the call side takes the underlying at `K2` if it topped up the difference. If not, the call side gets the value in the underlying.
-- The gross premium `|price|` per unit goes from the payer to the other side. Single options pay `min(premium_fee, volume_fee)` on the strike notional. Cash packages and collars pay only the volume fee. Read `protocol_fees` (`premium_bps`, `volume_bps`) of the quote token from `GET /api/v1/tokens`.
+- Single option: a written call locks `quantity` underlying, a written put the strike notional. A bought one locks nothing at open and is funded before expiry to exercise.
+- Cash package: each side locks its own worst case in quote at open. At expiry the payoff `Σ ratio × intrinsic` moves between the two locks; each side keeps the rest. It goes Open -> Settled and is never funded or liquidated.
+- Collar: the side long the put locks `quantity` underlying, the other side the notional at `K1`. Below `K1` the put is exercised, between the strikes both get their deposits back, above `K2` the call side takes the underlying at `K2` if it topped up the difference, or its value in the underlying otherwise.
+- The gross premium `|price|` per unit goes from the payer to the other side. Single options pay `min(premium_fee, volume_fee)` on the strike notional; cash packages and collars pay the volume fee alone. Read the quote token's `protocol_fees` (`premium_bps`, `volume_bps`) from `GET /api/v1/tokens`.
 
 Worked numbers are in [`../reference/taker-api.md`](../reference/taker-api.md#collateral-and-premium).
 
@@ -277,7 +277,7 @@ The server locks the quote and builds a transaction to sign:
 }
 ```
 
-`last_valid_block_height` is the last block height at which the blockhash of the transaction is valid. `tx_base64` is a v0 `VersionedTransaction` with two signature slots. The keeper is the fee payer and the co-signer in slot 0. The taker signs slot 1 as the collateral authority. Steps (any language):
+`last_valid_block_height` is the block height the transaction's blockhash is valid through. `tx_base64` is a v0 `VersionedTransaction` with two signature slots. The keeper is the fee payer and co-signer in slot 0. The taker signs slot 1 as the collateral authority. Steps (any language):
 
 1. Base64-decode `tx_base64` to bytes.
 2. Verify the transaction before you sign it (see below).
@@ -294,13 +294,13 @@ The server locks the quote and builds a transaction to sign:
 }
 ```
 
-The server answers `AcceptQuote` and `SubmitSignedSponsoredTx` with a `Reply` (`accepted` or `error`). The `Reply` carries the same `request_id`. A failed submission also gives `delivery`: `not_forwarded` (the server did not send this request) or `unknown` (the server possibly sent it). If every submission that you made returned `not_forwarded`, the order did not execute. If not, check `GetOrderStatus` before you treat the order as not executed.
+`AcceptQuote` and `SubmitSignedSponsoredTx` are answered with a `Reply` (`accepted` or `error`) carrying the same `request_id`. A failed submission also says `delivery`: `not_forwarded` (this request was not sent) or `unknown` (it may have been). If every submission that you made returned `not_forwarded`, the order did not execute. Otherwise, check `GetOrderStatus` before you treat the order as not executed.
 
-> The wallet must support versioned (v0) transaction signing. Browser wallets that sign only legacy transactions do not work. For headless and bot takers, sign the raw message bytes with the keypair directly (see below). If a wallet cannot sign arbitrary bytes at all, WebSocket auth also fails. In that case, use a server-side signer.
+> The wallet must support versioned (v0) transaction signing. Browser wallets that only sign legacy transactions will not work. For headless and bot takers, sign the raw message bytes with the keypair directly (see below). If a wallet cannot sign arbitrary bytes at all, WebSocket auth also fails; use a server-side signer.
 
 ### Sponsored transaction: raw signing
 
-The TypeScript SDK has a signing helper. The helper verifies the served transaction. If you sign with a different tool, first verify these items against your accepted order: the program, market, product terms, quantity, price, accounts and all instructions. The list of [expected instructions](#expected-instructions) is below. A custom byte-level signer does not need to rebuild a `VersionedTransaction`. `tx_base64` decodes to the Solana wire transaction format:
+The TypeScript SDK provides a signing helper that verifies the served transaction. If you sign with any other tool, first verify these items against your accepted order: the program, market, product terms, quantity, price, accounts and all instructions. The [expected instructions](#expected-instructions) are listed below. For a custom byte-level signer you do not need to reconstruct a `VersionedTransaction`. `tx_base64` decodes to Solana's wire transaction format:
 
 ```
 <shortvec(sig_count)> | sig[0..64] | sig[1..64] | … | <message bytes>
@@ -311,7 +311,7 @@ The TypeScript SDK has a signing helper. The helper verifies the served transact
 - Slot 0 is the keeper (fee payer), left zeroed at this stage. The keeper fills it after you submit.
 - Slot 1 is the taker. It is the one slot you fill.
 
-Check that account key 1 of the message is your pubkey. Check that account key 0 is the keeper. The keeper is the `hot_authority` field of the `GlobalConfig` account of the program (PDA seed `global_config`).
+Check that account key 1 of the message is your pubkey and that account key 0 is the keeper, the `hot_authority` field of the program's `GlobalConfig` account (PDA seed `global_config`).
 
 To sign:
 
@@ -324,28 +324,18 @@ To sign:
 
 Do not modify the message bytes, the account order or slot 0.
 
-> **The maker signature is not a signer slot.** The Ed25519 signature of the maker over `order_id` is inside the message. It is an Ed25519-program verify instruction, immediately before the open instruction. The only signer slot that you change is the taker slot.
+> **The maker's signature is not a signer slot.** The maker's Ed25519 signature over `order_id` rides inside the message as an Ed25519-program verify instruction that immediately precedes the open instruction. The only signer slot you touch is the taker's.
 
 Library shortcuts:
 - **Rust** (`solana-sdk`): deserialize with `bincode`, sign `tx.message.serialize()` with the taker `Keypair`, set index 1 in `tx.signatures`, or operate on the raw bytes as above.
 - **Python** (`solders`): `tx = VersionedTransaction.from_bytes(raw)`, sign `bytes(tx.message)`, assign into index 1 of `tx.signatures`, re-serialize.
 - **TypeScript**: `verifyAndSignTakerFill({ txBase64, quote, rfq, keeper, taker, tables, bounds, signer, makerVault })` from `@acta-markets/ts-sdk/ws` (no `@solana/web3.js`).
 
-`verifyAndSignTakerFill` rebuilds the expected transaction from the accepted quote and the RFQ terms. If anything does not match, it does not sign. It checks these items:
-
-- the program and the market PDA;
-- the order ID, recomputed from the quote (it must equal `order_id`);
-- the Ed25519 check of the maker over the order ID, immediately before the open instruction;
-- the accounts and arguments of the open instruction;
-- the keeper as fee payer;
-- no extra signers or instructions;
-- a compute budget within `bounds`.
-
-For a cash package or a collar, it checks the structure open instruction with the legs and the payer that the program will store. `keeper` is the `GlobalConfig.hot_authority` address. Give the `signTransaction` of the wallet to the helper as `signer`. Do not call `signTransaction` on the served transaction directly. Details: [`web-client-ts-sdk.md`](web-client-ts-sdk.md).
+`verifyAndSignTakerFill` rebuilds the expected transaction from the accepted quote and the RFQ terms and refuses to sign on any mismatch. It checks the program and market PDA, the order ID recomputed from the quote (it must equal `order_id`), the maker's Ed25519 check over it right before the open instruction, the open instruction's accounts and arguments, the keeper fee payer, no extra signers or instructions, and a compute budget within `bounds`. For a cash package or a collar it checks the structure open instruction with the legs and the payer the program will store. `keeper` is the `GlobalConfig.hot_authority` address. Pass the wallet's `signTransaction` to the helper as `signer`. Do not call it on the served transaction directly. Details: [`web-client-ts-sdk.md`](web-client-ts-sdk.md).
 
 ### Expected instructions
 
-The keeper is the fee payer. The keeper also pays the rent of the position and of every ATA that this transaction creates. The taker pays only the wrap transfer. In order:
+The keeper is the fee payer. It also pays the rent of the position and of every ATA created here. The taker pays only the wrap transfer. In order:
 
 | # | Program | Instruction | When |
 |---|---|---|---|
@@ -364,25 +354,15 @@ The open instruction depends on the product and the maker:
 | Quote | Instruction | Discriminant |
 |---|---|---|
 | Single option, ordinary maker | `OpenPosition` | `7` |
-| Cash package or collar, ordinary maker | `OpenStructure` | `7` |
+| Cash package or collar, ordinary maker | `OpenStructure` | `77` |
 | Single option, vault maker, you write | `OpenPositionForVaultHolder` | `42` |
-| Cash package or collar, vault maker, the vault holds | `OpenStructureForVaultHolder` | `42` |
+| Cash package or collar, vault maker, the vault holds | `OpenStructureForVaultHolder` | `79` |
 | Single option, vault maker, you buy | `OpenPositionForVaultWriter`, holder byte `1` | `41` |
-| Cash package or collar, vault maker, you hold | `OpenStructureForVaultWriter`, holder byte `1` | `41` |
+| Cash package or collar, vault maker, you hold | `OpenStructureForVaultWriter`, holder byte `1` | `78` |
 
-A single and a structure use the same discriminant. The data length tells them apart. A single is 74 bytes and a structure is 107 bytes, plus the last `side` or holder byte where the instruction has one. Discriminants 77 to 80 and 83 to 85 are retired. The program rejects them with `InvalidInstructionData`.
+A vault maker's transaction has no steps 3 to 5. When you buy from a vault it has only steps 1, 2, 7, 8 and 9: you sign slot 1, pay the gross premium from your quote ATA, and the vault's delegate key signs the order id in step 8.
 
-The transaction of a vault maker has no steps 3 to 5. When you buy from a vault, it has only steps 1, 2, 7, 8 and 9. You sign slot 1 and pay the gross premium from your quote ATA. The delegate key of the vault signs the order id in step 8.
-
-The data of `OpenPosition` has these fields in order:
-
-1. the discriminant;
-2. `position_type` (`u8`);
-3. `strike`, `quantity`, `price`, `valid_until` and `nonce` (each `u64`, little-endian);
-4. `order_id` (32 bytes);
-5. `side` (`u8`, `1` when you hold).
-
-`OpenStructure` carries `quantity`, `price`, `valid_until`, `nonce` and `order_id`. Then it carries the `legs` of the holder (41 bytes, as in the [order preimage](../reference/maker-api.md#order-id-preimage)), `payer` (`u8`, `0` holder, `1` writer) and `side`. `price` is always the unsigned gross premium per unit. The vault writer instructions end with the holder byte instead of `side`. The holder byte has the same meaning. Compare these fields with the order. The accounts are in the IDL, `ACTA_IDL` in `@acta-markets/ts-sdk`.
+The data of `OpenPosition` is the discriminant, `position_type` (`u8`), then `strike`, `quantity`, `price`, `valid_until` and `nonce` (each `u64`, little-endian), then `order_id` (32 bytes), then `side` (`u8`, `1` when you hold). `OpenStructure` carries `quantity`, `price`, `valid_until`, `nonce`, `order_id`, then the holder's `legs` (41 bytes, as in the [order preimage](../reference/maker-api.md#order-id-preimage)), `payer` (`u8`, `0` holder, `1` writer) and `side`. `price` is always the unsigned gross premium per unit. The vault writer instructions end with the holder byte instead of `side`, with the same meaning. Compare these fields with the order. The accounts are in the IDL, `ACTA_IDL` in `@acta-markets/ts-sdk`.
 
 ### 4. Track the order
 
@@ -396,15 +376,15 @@ The server relays keeper progress as `OrderUpdate { order_id, order_version, sta
 | `OrderUpdate` `failed` | The order did not execute and its transaction cannot land. Carries `reason { type, message }`. Final. |
 | `RfqUpdate` | `available`: the selected order did not trade and the RFQ takes quotes again. `closed`: terminal RFQ event; on a fill it follows `OrderUpdate` `confirmed`. Drop per-RFQ state only on `closed`. |
 
-Drop an update only if its `order_version` or `rfq_version` is lower than the version that you hold. Apply an update with an equal version.
+Drop an update only if its `order_version` or `rfq_version` is lower than the one you hold; equal versions apply.
 
 ### 5. Failure and retry
 
-A `failed` `reason` is `{ type, message }`. Branch on `type` (see [`OrderUpdate`](../reference/taker-api.md#orderupdate-server---taker)). Show `message`. No reason lets you replay the old order. Take another quote or open a new RFQ.
+A `failed` `reason` is `{ type, message }`. Branch on `type` (see [`OrderUpdate`](../reference/taker-api.md#orderupdate-server---taker)). Show `message`. No reason permits you to replay the old order. Take another quote or open a new RFQ.
 
 The keeper retries its own submission failures, up to five attempts. It sends `failed` only when the transaction cannot land. If the outcome is uncertain, the keeper sends nothing. If an order gets no final update, reconcile it with `GetOrderStatus`.
 
-If the signature times out or the transaction build fails, the order gets `OrderUpdate` `failed`. The RFQ gets `RfqUpdate` `available`. The server discards only the winning quote. It restores the losing quotes that are still valid.
+If the signature times out or the transaction build fails, the order gets `OrderUpdate` `failed` and the RFQ gets `RfqUpdate` `available`. The server discards only the winning quote. It restores the losing quotes that are still valid.
 
 ## Cancelling
 
@@ -412,11 +392,11 @@ If the signature times out or the transaction build fails, the order gets `Order
 { "type": "CancelRfq", "data": { "rfq_id": "8f3e7e6a-4f5c-4b7c-9f1d-1f2a3b4c5d6e", "request_id": "da768e65-a1f4-44e1-a0b6-53d2a5ae1815" } }
 ```
 
-The answer is one `Reply` with the same `request_id`. On success, the answer is `accepted`. The RFQ closes with `RfqUpdate` `closed` and `reason: "taker_cancelled"`, if it is active or waits for your signature. If your RFQ is already closed, it also gets `accepted`. A failure is a `Reply` `error`. The error is `RfqNotFound`, or `Generic` `order_already_submitted` after your signed transaction is in the queue. In that case, use `GetOrderStatus`.
+The answer is one `Reply` with the same `request_id`. On success it is `accepted`, and the RFQ, active or awaiting your signature, closes with `RfqUpdate` `closed` and `reason: "taker_cancelled"`. An RFQ of yours that is already closed also gets `accepted`. A failure is a `Reply` `error`: `RfqNotFound`, or `Generic` `order_already_submitted` once your signed transaction is queued (resolve it with `GetOrderStatus`).
 
 ## Position lifecycle
 
-After the open, the collateral of the position is locked in its own escrow. There is no margin and no early exercise. Settlement requires a finalized market.
+Once open, the position's collateral is locked in its own escrow. There is no margin and no early exercise. Settlement requires a finalized market.
 
 `PositionInfo.state` is an object tagged by `type`:
 
@@ -428,20 +408,13 @@ After the open, the collateral of the position is locked in its own escrow. Ther
 | `liquidated` | Single options only. An unfunded in-the-money position was closed by a permissionless liquidator, who fronts the settlement to the taker. Carries `settlement_price` and `received`: the writer is paid as if exercised, the holder receives nothing. |
 | `terminal_pending` | The chain has settled or liquidated the position at `slot` and the server has not sealed that slot yet. `outcome` is `physical { is_otm }`, `not_exercised` (an unfunded in-the-money buy), `cash`, `collar` or `liquidated`. Display only. |
 
-If a covered call or cash-secured put is in the money, the maker supplies the settlement asset. If the position stays unfunded, a permissionless liquidator can supply that asset and receive the related collateral. Locked collateral does not guarantee a liquidation deadline. The liquidation completes only when someone provides the funding.
+For a covered call or cash-secured put that is in the money, the maker supplies the settlement asset. If it remains unfunded, a permissionless liquidator can supply that asset and receive the corresponding collateral. Locked collateral does not guarantee a liquidation deadline: completion depends on someone providing the funding.
 
-A cash package goes from `open` directly to `settled`. Its `settlement` is `{ "type": "cash", "settlement_price", "received" }`. A collar settles as `{ "type": "collar", "settlement_price", "zone", "received" }`. `zone` is `put`, `between` or `call`: the zone of the fixing. A physical option settles as `{ "type": "physical", "settlement_price", "is_otm", "received" }`. An unfunded in-the-money buy settles as `{ "type": "not_exercised", "settlement_price", "received" }`. `received { underlying, quote }` is the amount that your side received, in atoms.
+A cash package goes from `open` straight to `settled`. Its `settlement` is `{ "type": "cash", "settlement_price", "received" }`. A collar settles as `{ "type": "collar", "settlement_price", "zone", "received" }`, with `zone` `put`, `between` or `call` where the fixing fell, a physical option as `{ "type": "physical", "settlement_price", "is_otm", "received" }`, and an unfunded in-the-money buy as `{ "type": "not_exercised", "settlement_price", "received" }`. `received { underlying, quote }` is what your side received, in atoms.
 
-Every position row carries `revision { slot, transaction_index, instruction_index }`, both decimals and your `side`. It also carries these fields from your side:
+Every position row carries `revision { slot, transaction_index, instruction_index }`, both decimals and your `side`: `terms`, `premium` (per unit, signed from your side: positive, you paid), `premium_atoms`, the quote atoms you paid with the protocol fee or, negative, received, and `collateral` `{ type: "underlying" | "quote", atoms }`. Track positions in two ways:
 
-- `terms`;
-- `premium` (per unit, signed from your side: positive means that you paid);
-- `premium_atoms`: the quote atoms that you paid, with the protocol fee. A negative value means that you received them;
-- `collateral` `{ type: "underlying" | "quote", atoms }`.
-
-Track positions in two ways:
-
-- The session receives `PositionUpdated { position, update_type }` for your positions. The message holds the full row and needs no subscription. Apply a row only if its `revision` is newer than the stored `revision` for that `pda`.
+- The session receives `PositionUpdated { position, update_type }` for your positions. It holds the full row and needs no subscription. Apply a row only if its `revision` is newer than the stored one for that `pda`.
 - Call `GetPositions` for an authoritative read. Every filter is required:
 
 ```json
@@ -459,11 +432,11 @@ Track positions in two ways:
 }
 ```
 
-A subscription to `chain_events` also delivers `ChainEvent` frames, for example `PositionSettled` and `PositionLiquidated`. Settlement mechanics and payoff tables are in [`../reference/protocol-flow.md`](../reference/protocol-flow.md).
+Subscribing to `chain_events` additionally delivers `ChainEvent` frames such as `PositionSettled` and `PositionLiquidated`. Settlement mechanics and payoff tables are in [`../reference/protocol-flow.md`](../reference/protocol-flow.md).
 
 ## Reconnection and recovery
 
-Subscriptions do not survive disconnects. The server does not replay missed events. After you reconnect:
+Subscriptions do not persist across disconnects, and the server does not replay missed events. After you reconnect:
 
 1. Authenticate again (resume or fresh).
 2. Subscribe again.
@@ -507,24 +480,24 @@ Subscriptions do not survive disconnects. The server does not replay missed even
 }
 ```
 
-After recovery, the server can deliver lifecycle events again. Process them idempotently by `order_id`. Use `*_version` to drop old events.
+Lifecycle events can be redelivered after recovery. Process them idempotently by `order_id` and gate on `*_version`.
 
-After `AuthSuccess`, reconcile your state with `GetMyActiveRfqs`, `GetPositions` and `GetOrderStatus`. Only a successful resume of the same credential moves the ownership of an unfinished signature. Then:
+After `AuthSuccess`, reconcile your state with `GetMyActiveRfqs`, `GetPositions` and `GetOrderStatus`. Only a successful resume of the same credential transfers ownership of an unfinished signature. Then:
 
 - If the signature of a pending order in that session was not sent, send the exact same `AcceptQuote` again. The server sends the signing payload again.
 - If an order is submitted or enqueued, query its status. Do not send trading commands again.
 
-`OrderStatus` carries `{ request_id, order_id, state }`. `state` is `{ "type": "pending" }`, `{ "type": "confirmed", "position_pda": "..." }`, `{ "type": "expired" }` (the order did not execute and cannot execute) or `{ "type": "unknown" }`. `OrderStatus` has no `order_version`. Versions apply to lifecycle pushes. After `unknown`, missing positions or timeouts, the outcome is still unresolved. See [Delivery and recovery](../reference/taker-api.md#delivery-and-recovery).
+`OrderStatus` carries `{ request_id, order_id, state }`, with `state` equal to `{ "type": "pending" }`, `{ "type": "confirmed", "position_pda": "..." }`, `{ "type": "expired" }` (never executed and never can) or `{ "type": "unknown" }`. It has no `order_version`; versions apply to lifecycle pushes. `unknown`, missing positions and timeouts leave the outcome unresolved. See [Delivery and recovery](../reference/taker-api.md#delivery-and-recovery).
 
 ## Invite gating (closed mainnet)
 
-On closed mainnet, if the wallet is not registered, the server sends `RequireInvite` after auth. Until the taker redeems an invite, `RfqRequest` returns `InviteRequired`:
+On closed mainnet the server sends `RequireInvite` after auth if the wallet is not registered, and `RfqRequest` returns `InviteRequired` until an invite is redeemed:
 
 ```json
 { "type": "RedeemInvite", "data": { "request_id": "7c84e1bc-7342-44d1-a3de-b22bf7eb3d8f", "code": "abc123" } }
 ```
 
-The authenticated session proves that you own the wallet. No separate signature is necessary. After the redemption, the taker receives a `referral_code` to share. Devnet is open and needs no invite. Error codes (`invalid_code`, `code_exhausted`, `code_expired`, `code_disabled` and others) are in [`../reference/taker-api.md`](../reference/taker-api.md#invite-error-types).
+The authenticated session proves wallet ownership; no separate signature is needed. After redemption the taker receives a shareable `referral_code`. Devnet is open and needs no invite. Error codes (`invalid_code`, `code_exhausted`, `code_expired`, `code_disabled` and others) are in [`../reference/taker-api.md`](../reference/taker-api.md#invite-error-types).
 
 ## Operational defaults
 
@@ -537,7 +510,7 @@ The authenticated session proves that you own the wallet. No separate signature 
 | Signature deadline | `min(now + 30s, quote effective_expiry, rfq.expires_at)`. Sign promptly after `AcceptQuote`. |
 | Rate limits | See [Rate limits and admission](../reference/ws-common.md#rate-limits-and-admission). `RateLimit` errors carry a reason code. |
 
-The maker sets `valid_until` (on-chain order validity). The taker never sets it.
+`valid_until` (on-chain order validity) is the maker's concern. The taker never sets it.
 
 ## Integrating from other languages
 
@@ -548,7 +521,7 @@ The reference docs are the language-neutral wire spec. To build a taker client i
 3. A WebSocket client that answers protocol pings.
 4. A strict JSON codec for the closed wire: required fields, nullable fields and tagged unions.
 
-The RFQ flow needs no RPC. Markets, quotes, positions and the sponsored transaction arrive over WebSocket. You need an RPC read of the `GlobalConfig` account only to get the keeper address for transaction verification. If you do not use TypeScript, contact the Acta team for a Rust or Python starter.
+The RFQ flow itself needs no RPC: markets, quotes, positions and the sponsored transaction arrive over WebSocket. An RPC read of the `GlobalConfig` account is needed only to learn the keeper address for transaction verification. Contact the Acta team for a Rust or Python starter if you are not on TypeScript.
 
 ## Reference
 

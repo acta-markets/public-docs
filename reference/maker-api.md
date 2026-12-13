@@ -427,21 +427,21 @@ The Rust SDK computes these with `Terms::collateral`, `Terms::maker_collateral` 
 - `ladder` (single physical options only): the quote's `terms` are the same kind and side at a strike from `order_options.strikes`, the [strike ladder](#strike-ladder). `strikes[0]` is the RFQ's own strike. Another strike is rejected with `invalid_strike`.
 - `exact` (every other package): the quote's `terms` equal the RFQ's `terms`. Any other package is rejected with `quote_identity_mismatch`.
 
-`deal` says what the quote buys: `regular`, a taker's RFQ, or `standing_order`, an auction for standing orders.
+`deal` says what the quote buys: `regular`, a taker's RFQ, or `accumulator`, an auction for standing orders.
 
-#### Standing-order deals
+#### Accumulator deals
 
-Standing orders sell covered calls or cash-secured puts at their owners' terms. Once a day, inside the auction window, the server pools the ready orders of one underlying, expiry, strike and side into one RFQ and sends it as a regular `RfqBroadcast` with a `standing_order` deal:
+Standing orders sell covered calls or cash-secured puts at their owners' terms. Once a day, inside the auction window, the server pools the ready orders of one underlying, expiry, strike and side into one RFQ and sends it as a regular `RfqBroadcast` with an `accumulator` deal:
 
 ```json
-{ "type": "standing_order", "window_end": 1710005400, "handout_end": 1710008700, "allocations": [ { "order": "Fz9q7wAq2Yc2jW8vK5mUe1tGJvW7r3bQ6m1nC4s5d7Ex", "quantity": "50000" }, { "order": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", "quantity": "15000" } ] }
+{ "type": "accumulator", "window_end": 1710005400, "allocations": [ { "order": "Fz9q7wAq2Yc2jW8vK5mUe1tGJvW7r3bQ6m1nC4s5d7Ex", "quantity": "50000" }, { "order": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", "quantity": "15000" } ] }
 ```
 
-- Quote it like any RFQ: the `order_id` signs `terms`, the RFQ's whole `quantity` and `taker_owner`, which is the `StandingOrderConfig` PDA (`["standing_order_config"]`). One quote buys everything; quotes are not split between makers.
+- Quote it like any RFQ: the `order_id` signs `terms`, the RFQ's whole `quantity` and `taker_owner`, which is the accumulator config PDA. One quote buys everything; quotes are not split between makers.
 - At `window_end` the server takes the best quote for the whole quantity. Your price is the price of every position.
 - The keeper hands the quote out to `allocations`, in order, over one or more transactions. Each order gets its own position, written by the order and held by you, at `["position", sha256(order_id ‖ quantity handed out before it, as u64 little-endian)]`.
 - `QuoteUpdate` and `GetOrderStatus` answer `distributed` with the positions opened so far (`{ order, position_pda, quantity }`), `filled` of the quoted quantity and `closed` once nothing more opens.
-- Keep the quote valid past `window_end`, and no later than `handout_end`, the end of the program's auction window. The quote is selected at `window_end` and handed out afterwards; a position cannot open on an expired quote. If the selected quote's buyer fails, the server falls back to the next best quote until `handout_end`. The server and the program reject a quote valid after `handout_end` (`invalid_valid_until`; on chain `OutsideAuctionWindow`). What is not handed out by `valid_until` is released; the keeper closes the bid, and its rent goes back to the bid's payer.
+- Keep the quote valid past `window_end`: it is selected there and handed out afterwards, and a position cannot open on an expired quote. What is not handed out by `valid_until` is released; the keeper closes the bid.
 - A vault bids the same way over `/vault`, as holder through its delegate (`SIGN_HOLDER_QUOTES`, `maker_owner` the vault PDA). It pays the premiums from its quote-mint leg and holds every position; each one passes the vault's admission. Caps hold one position per order of the auction.
 
 ### RfqSkipped (server -> maker)
@@ -730,7 +730,7 @@ Every change to one of your quotes arrives as one `QuoteUpdate`, keyed by `order
 | `refresh_requested` | `rfq_version`, `terms`, `min_valid_until`, `reason` | **Ends the order.** Quote again with a fresh order and `valid_until >= min_valid_until` to stay in the RFQ |
 | `selected` | `rfq_version`, `taker_owner`, `price`, `quantity`, `terms`, `signature_deadline_at` | The taker picked this quote and is signing |
 | `filled` | `rfq_version`, `market_pda`, `terms`, `taker_owner`, `price`, `quantity`, `position_pda`, `transaction_signature`, `filled_at` | The position opened on chain |
-| `distributed` | `positions` (`{ order, position_pda, quantity }`), `filled`, `closed` | A standing-order auction quote, instead of `filled`: the positions its bid opened so far and `filled` of its quantity, sent on every change. `filled` only grows; `closed` is final |
+| `distributed` | `positions` (`{ order, position_pda, quantity }`), `filled`, `closed` | An accumulator quote, instead of `filled`: the positions its bid opened so far and `filled` of its quantity, sent on every change. `filled` only grows; `closed` is final |
 | `rejected` | `reason`, `message` | This submission was refused; see `reason`. Ends the order only if you have not seen it `live` or `selected` |
 | `expired` | `rfq_version`, `reason` | The selection cutoff (`valid_until - settlement_buffer_seconds`) passed while the quote was in the book; see [Quote validity window](#quote-validity-window) |
 | `released` | `rfq_version`, `reason` | Selected, but the trade did not happen (`signature_timeout`, `tx_failed`, `tx_build_failed`); the quote left the book |
@@ -779,7 +779,7 @@ The value under `cap_exceeded` is a `CapError`: a bare string for `caps_unavaila
 | `quote_identity_mismatch` | The quote's `terms` are not a package the RFQ offers |
 | `market_expired` | `valid_until` is after the market's expiry, or the market has expired |
 | `quote_expiry_too_short` | `valid_until` below `now + min_quote_validity_seconds` |
-| `invalid_valid_until` | `valid_until` is not representable, or a standing-order auction quote is valid after the deal's `handout_end` |
+| `invalid_valid_until` | `valid_until` is not representable |
 | `invalid_signature` | Maker signature verification failed |
 | `maker_not_registered` | Maker not found in on-chain registry |
 | `order_id_mismatch` | `order_id` does not match `sha256(preimage)` |
@@ -1491,7 +1491,7 @@ A History row uses the same identity/amount fields with, for example, `"state": 
 { "type": "OrderStatus", "data": { "request_id": "a1b2c3d4-0000-4000-8000-000000000002", "order_id": "9d1c2a6a0c2f5e7d9b4d8d8f2a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a", "state": { "type": "pending" } } }
 ```
 
-Available to the authenticated owner on `/maker`, `/maker/data`, `/taker`, and to the operator on `/vault`. Makers should use `/maker/data` to keep execution lookups off the quote connection. `state` is `pending`, `confirmed` (with `position_pda`), `distributed` (a [standing-order auction quote](#standing-order-deals): `positions` as `{ order, position_pda, quantity }`, `filled`, and `closed`, true once the bid is gone and `filled` is final), `expired` (never executed and never can), or `unknown`, encoded as a tagged object. See the shared [execution lookup contract](taker-api.md#orderstatus-server---taker).
+Available to the authenticated owner on `/maker`, `/maker/data`, `/taker`, and to the operator on `/vault`. Makers should use `/maker/data` to keep execution lookups off the quote connection. `state` is `pending`, `confirmed` (with `position_pda`), `distributed` (an [accumulator quote](#accumulator-deals): `positions` as `{ order, position_pda, quantity }`, `filled`, and `closed`, true once the bid is gone and `filled` is final), `expired` (never executed and never can), or `unknown`, encoded as a tagged object. See the shared [execution lookup contract](taker-api.md#orderstatus-server---taker).
 
 A lost ACK leaves the command outcome unknown. Keep unresolved orders in strategy state across reconnect; neither an empty Live response, a missing position, a timeout nor `unknown` proves nonexecution; only `expired` does. Execution lookup failures return a `Reply` `error` with the request ID.
 
