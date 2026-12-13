@@ -59,21 +59,23 @@ The lifecycle is `open` → `settled`. There is no `funded` state and no liquida
 
 `PositionUpdated` rows for cash packages never carry `funded` or `liquidated`.
 
-## Standing orders and the accumulator
+## Standing orders
 
-A standing order sells options from its owner's escrow without a session: covered calls on the underlying it holds, cash-secured puts on the quote, or both in turn.
+A standing order sells options from its owner's escrow without a session: covered calls on the underlying it holds, or cash-secured puts on the quote.
 
 | Field | Meaning |
 | --- | --- |
-| `rule` | `accumulate`: sells puts at `put_strike`. `distribute`: sells calls at `call_strike`. `wheel`: calls while the escrow holds a lot of underlying, puts otherwise. |
+| `rule` | `accumulate`: sells puts at `put_strike`. `distribute`: sells calls at `call_strike`. There is no other rule; the program rejects any other value. |
 | `lot` | The unit it sells, in underlying atoms; every sale is every whole lot the escrow covers. |
-| `min_apr_bps` | The net premium floor: a position opens only if the premium after the protocol fee is at least this APR of the notional over the time to expiry. |
+| `min_apr_bps` | The net premium floor, above zero: a position opens only if the premium after the protocol fee is at least this APR of the notional over the time to expiry. The program rejects 0 on create and update. |
 | `operator` | A key that may update the terms and pause besides the owner; it cannot move funds. |
 | `paused` | A paused order is not auctioned. |
 
-The order is a program account `["order", owner, id]` with one escrow ATA per mint. The owner deposits and withdraws any time outside the auction window. Up to four positions can be live per order; a settled position frees its slot. Closing the order needs no live position and returns both escrows.
+The order is a program account `["order", owner, id]` with one escrow ATA per mint. The owner deposits, withdraws, updates and closes at any time; there is no window lock. Up to four positions can be live per order; a settled position frees its slot. Closing the order needs no live position and returns both escrows.
 
-Once a day the program's auction window, `[start, end)` seconds of the UTC day set by governance, freezes every order: no update, deposit, withdrawal or close. At `start` the server reads every escrow from the chain, pools the ready orders by underlying, the nearest expiry within 8 days, side and strike, and opens one RFQ per pool for the accumulator. Makers and vaults quote the whole quantity of a pool; the best quote wins halfway through the window, five minutes at most after `start`. The keeper then opens one position per order, written by the order and held by the buyer, at the quoted price; the net premium goes to the order's escrow. At expiry the position settles into the escrow like any other.
+Governance sets the auction window, `[start, end)` seconds of the UTC day, in the `StandingOrderConfig` account `["standing_order_config"]`. One hour before `start` the server reads every escrow from the chain. A deposit after that counts for the next day; a withdrawal since then sells less. At `start` the server pools the ready orders by underlying, the nearest expiry within 8 days, side and strike, and opens one RFQ per pool with a [standing-order deal](maker-api.md#standing-order-deals). Makers and vaults quote the whole quantity of a pool; the best quote wins halfway through the window, five minutes at most after `start`. The keeper then opens one position per order with `OpenPositionsForOrders`, written by the order and held by the buyer, at the quoted price; the net premium goes to the order's escrow. If the winner's side fails, the server falls back to the next best quote, at most three times, while the window lasts.
+
+A quote has to end by the window's end (`handout_end` in the deal): the program rejects a later `valid_until` with `OutsideAuctionWindow`, so no quote carries over to the next day. A position a standing order writes has the `ORDER_WRITER` flag (`0x08`). At expiry it settles into the escrow like any other, and the settlement or liquidation emits `StandingOrderPaid { order, account, mint, amount }`.
 
 ## What an RFQ does
 

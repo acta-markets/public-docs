@@ -1,8 +1,8 @@
 # Acta Maker Quickstart
 
-JSON-layer path for a maker connection: auth, subscribe, quote, handle fills, reconnect. Rust integrations should start with [`maker-rust-sdk.md`](maker-rust-sdk.md); TypeScript makers use `ActaWsClient` with `role: "maker"` and `signQuoteFromRfq` from `@acta-markets/ts-sdk/ws`. Payload examples are in [`maker-wire-examples.md`](maker-wire-examples.md); onboarding is in [`../reference/sandbox.md`](../reference/sandbox.md); units and envelopes are in [`../reference/ws-common.md`](../reference/ws-common.md); the message catalogue is in [`../reference/maker-api.md`](../reference/maker-api.md).
+This page shows the JSON-layer path for a maker connection: auth, subscribe, quote, handle fills, reconnect. For a Rust integration, start with [`maker-rust-sdk.md`](maker-rust-sdk.md). TypeScript makers use `ActaWsClient` with `role: "maker"` and `signQuoteFromRfq` from `@acta-markets/ts-sdk/ws`. Payload examples are in [`maker-wire-examples.md`](maker-wire-examples.md). Onboarding is in [`../reference/sandbox.md`](../reference/sandbox.md). Units and envelopes are in [`../reference/ws-common.md`](../reference/ws-common.md). The message catalogue is in [`../reference/maker-api.md`](../reference/maker-api.md).
 
-The wire is closed. Every field is present on every frame, a value that may be absent is a nullable field, and state-dependent shapes are tagged unions. Unknown message types, error codes, enum values and missing fields are rejected, by the server and by your decoder.
+The wire is closed. Every frame contains every field. A value that can be absent is a nullable field. A shape that depends on state is a tagged union. The server and your decoder reject unknown message types, error codes, enum values and missing fields.
 
 ---
 
@@ -72,28 +72,28 @@ A resumed maker auth session restores server-side routing and mint scope. After 
 
 All fields are required. `request_id` is a UUID that the server echoes in its `Reply` `subscribed`.
 
-- `shapes` is what you quote: `physical_single`, `collar`, and cash packages of `cash.min_legs` to `cash.max_legs` legs with every `|ratio|` at most `cash.max_ratio` (`cash` is `{ "type": "none" }` for no cash; otherwise `1 <= min_legs <= max_legs <= 4`, `1 <= max_ratio <= 4`). RFQ fan-out follows it.
+- `shapes` is what you quote: `physical_single`, `collar`, and cash packages of `cash.min_legs` to `cash.max_legs` legs. In a cash package, every `|ratio|` is at most `cash.max_ratio`. For no cash, `cash` is `{ "type": "none" }`. Otherwise `1 <= min_legs <= max_legs <= 4` and `1 <= max_ratio <= 4`. RFQ fan-out follows `shapes`.
 - `underlying_mints`, `quote_mints`: `{ "type": "all" }` follows every mint, `{ "type": "only", "mints": [...] }` only those; `only` with no mints follows none.
 - Channels are additive across `Subscribe` calls. `shapes` and mints are replaced.
 
-`AddMints`, `RemoveMints`, `AddChannels`, and `RemoveChannels` mutate subscriptions incrementally. `AddMints` and `RemoveMints` take both mint lists. `AddMints` adds to an `only` scope (an `all` scope already follows every mint). `RemoveMints` drops from an `only` scope; removing a mint from an `all` scope is refused with `mint_not_in_scope`, and removing the last mint leaves `only` with none. `[]` changes nothing for that list. Each mutation returns `SubscriptionUpdated` with the current channels and both mint lists.
+`AddMints`, `RemoveMints`, `AddChannels`, and `RemoveChannels` change subscriptions one step at a time. `AddMints` and `RemoveMints` take both mint lists. `AddMints` adds to an `only` scope (an `all` scope already follows every mint). `RemoveMints` removes from an `only` scope. If you remove a mint from an `all` scope, the server refuses with `mint_not_in_scope`. If you remove the last mint, `only` has no mints. `[]` changes nothing for that list. Each mutation returns `SubscriptionUpdated` with the current channels and both mint lists.
 
 ## Packages
 
 Every RFQ, quote, position and trade carries `terms`: a `settlement` (`cash` or `physical`) and one to four legs `{ kind, strike, ratio }`.
 
-- In an RFQ and a quote, `terms` is the package the **taker** gets. A positive `ratio` means the taker is long the leg: a taker writing a covered call sends `call K -1` physical, a taker buying a call spread `call K1 +1, call K2 -1` cash.
+- In an RFQ and a quote, `terms` is the package the **taker** gets. A positive `ratio` means the taker is long the leg. For example, a taker who writes a covered call sends `call K -1` physical. A taker who buys a call spread sends `call K1 +1, call K2 -1` cash.
 - `physical` is one leg with ratio `±1`, or a collar: `put K1` and `call K2` with opposite ratios `±1`. `cash` is one to four legs whose call ratios sum to zero.
 - Strikes are 1e9-scaled. Every leg strike is a multiple of the underlying mint's `strike_tick` from `GetTokens`.
 - Every package trades in the one market of its pair and expiry. A market's `shapes` lists what its pair allows.
-- Writing for a taker who holds (a bought option, a collar's call side, a debit package) locks your side's collateral from Maker PDA custody. Vaults with `SIGN_WRITER_QUOTES` quote the same packages.
+- You can write for a taker who holds: a bought option, the call side of a collar, or a debit package. Then the collateral of your side locks from Maker PDA custody. Vaults with `SIGN_WRITER_QUOTES` quote the same packages.
 - Cash packages settle in cash from `open` to `settled`. They have no funded state and no liquidation.
 
 Details: [Packages and terms](../reference/maker-api.md#packages-and-terms).
 
 ## Quoting
 
-Units: `rfq.quantity` (and `size_rule`, the `filled` `quantity`) is in underlying atoms; strikes and `price` are 1e9-scaled per underlying token, independent of decimals. Decimals are not in `RfqBroadcast`: read `underlying_decimals` and `quote_decimals` from `GetMarketDescriptors` (or each mint's `decimals` from `GetTokens`) and cache them by `market_descriptor.market_pda`. The SDKs keep that cache for you: Rust `client.bind_rfq(rfq).await`, TS `ActaWsClient.signQuoteFromRfq`. The gross premium (before protocol fees) in quote atoms is `floor(price * quantity * 10^quote_decimals / (1e9 * 10^underlying_decimals))`, the contract's rounding.
+Units: `rfq.quantity` (and `size_rule`, the `filled` `quantity`) is in underlying atoms. Strikes and `price` are 1e9-scaled per underlying token, independent of decimals. `RfqBroadcast` does not contain decimals. Read `underlying_decimals` and `quote_decimals` from `GetMarketDescriptors`, or each mint's `decimals` from `GetTokens`. Cache them by `market_descriptor.market_pda`. The SDKs keep that cache for you: Rust `client.bind_rfq(rfq).await`, TS `ActaWsClient.signQuoteFromRfq`. The gross premium (before protocol fees) in quote atoms is `floor(price * quantity * 10^quote_decimals / (1e9 * 10^underlying_decimals))`. This is the rounding of the contract.
 
 At startup, read `min_quote_validity_seconds` from `GET /api/v1/venue`. Do not hardcode it. Check your preimage builder against the [test vectors](../reference/maker-api.md#test-vectors).
 
@@ -103,7 +103,7 @@ When you receive `RfqBroadcast`, do these steps:
 2. Choose the terms to quote:
    - A single physical option: `order_options` is `{ "type": "ladder", "strikes" }`. Quote `rfq.terms`, or the same kind and side at any of `strikes`. `strikes[0]` is the requested strike.
    - Every other package: `order_options` is `{ "type": "exact" }`. Quote exactly `rfq.terms`.
-3. Set `price` to Σ ratio × leg price plus your edge. `price` is per package unit and signed from the taker's side: positive, the taker pays you; negative, you pay the taker. Do not flip the sign for the side.
+3. Set `price` to Σ ratio × leg price plus your edge. `price` is per package unit. Its sign is from the side of the taker. If it is positive, the taker pays you. If it is negative, you pay the taker. Do not flip the sign for the side.
 4. Set `valid_until` so that `now + min_quote_validity_seconds <= valid_until <= market_descriptor.expiry_ts`.
 5. Make sure that `valid_until − settlement_buffer_seconds` is after now. That time is the selection cutoff. A selected quote binds you until `valid_until` ([Quote validity window](../reference/maker-api.md#quote-validity-window)).
 6. Build the [order preimage](../reference/maker-api.md#order-id-preimage): 182 bytes for a single physical option, 224 bytes for a cash package or collar. Set its `chain_id` to the constant `0`. The market descriptor has no chain ID. Set its `maker` field to the `maker_owner` pubkey.
@@ -166,19 +166,19 @@ A cash package quote repeats the RFQ's `terms` exactly:
 }
 ```
 
-The program opens a cash package only when its payer, the side the sign of `price` names, pays less than the most it can gain; a single option only at a nonzero price whose sign matches the taker's side. Otherwise the quote is rejected with `package_premium_invalid`. For the 100/120 call spread above with 1 SOL (`quantity` 1000000000, 9 and 6 decimals), you lock 20000000 quote atoms and the gross premium is 5000000.
+The sign of `price` names the payer. The program opens a cash package only when the payer pays less than the most that it can gain. The program opens a single option only at a nonzero price. The sign of that price must match the side of the taker. Otherwise the program rejects the quote with `package_premium_invalid`. Example: the 100/120 call spread above with 1 SOL (`quantity` 1000000000, 9 and 6 decimals). You lock 20000000 quote atoms, and the gross premium is 5000000.
 
 A single option pays `min(premium fee, volume fee)`; a cash package or collar pays the volume fee. Each quote token publishes its fees as `protocol_fees` (`premium_bps`, `volume_bps`) on `GET /api/v1/tokens`. The formulas are under [Collateral, fees and settlement](../reference/maker-api.md#collateral-fees-and-settlement). What a fill paid or received, fee included, is `premium_atoms` on its position row.
 
 If an RFQ permits several strikes, send one quote for each strike. When you quote several strikes or RFQs, prefer `BatchQuotes`. It sends one frame instead of one message per quote. Each quote still gets its own `QuoteUpdate`. Each quote must have its own `order_id` and `nonce`. A new quote on the same `(rfq_id, terms)` replaces the earlier quote for that pair. The earlier order ends with `cancelled` `replaced`.
 
-To change the price of a quote, use `ReplaceQuote`. The swap is atomic and takes one round-trip. If you send `CancelQuote` and then `Quote`, the book has a gap during the cancel, and you use one more round-trip.
+To change the price of a quote, use `ReplaceQuote`. The swap is atomic and takes one round-trip. If you send `CancelQuote` and then `Quote`, the book has a gap during the cancel. You also use one more round-trip.
 
-`is_taker_buy` in the order-id preimage is `1` when the taker holds the position on chain. The SDKs derive it, the holder's legs and the payer from `terms` and the signed `price`; a hand-built preimage must do the same, see [Order id preimage](../reference/maker-api.md#order-id-preimage).
+`is_taker_buy` in the order-id preimage is `1` when the taker holds the position on chain. The SDKs derive it from `terms` and the signed `price`. They also derive the legs of the holder and the payer. A preimage that you build by hand must do the same. See [Order id preimage](../reference/maker-api.md#order-id-preimage).
 
 ### With the TypeScript SDK
 
-`ActaWsClient` (`role: "maker"`) checks the market binding, derives the preimage and signs; `signQuoteFromRfq` takes the mints' decimals from the client's cache of `Tokens` and `MarketDescriptors` replies, reads `GetTokens` once for an unknown mint and refuses a mint the server does not list:
+`ActaWsClient` (`role: "maker"`) checks the market binding, derives the preimage and signs. `signQuoteFromRfq` gets the decimals of the mints from the client cache of `Tokens` and `MarketDescriptors` replies. For an unknown mint, it reads `GetTokens` once. It refuses a mint that the server does not list:
 
 ```typescript
 ws.on("rfqBroadcast", async (rfq) => {
@@ -197,7 +197,7 @@ await ws.cancelQuote(rfqId);                   // resolves on Reply accepted
 await ws.cancelAllQuotes({ type: "all" });     // before closing
 ```
 
-`cancelQuote` and `cancelAllQuotes` return promises settled by the `Reply`, skip the client's rate pacer and go out ahead of quotes waiting for the rate limit; the waiting quotes they cover are dropped and emitted as `notSent`. A cancel rejects with `QuoteLocked` only when your own quote won the RFQ.
+`cancelQuote` and `cancelAllQuotes` return promises that the `Reply` settles. They skip the rate pacer of the client. They go out before quotes that wait for the rate limit. The client drops the waiting quotes that a cancel covers, and emits them as `notSent`. A cancel rejects with `QuoteLocked` only when your own quote won the RFQ.
 
 A `rejected` quote carries `reason` and a `message`. Fix the cause before you retry. If you send the same payload, it fails again. Two reasons are not about the payload:
 
@@ -227,21 +227,21 @@ To process `rfq_version`:
 2. Drop a message only if its version is lower.
 3. Apply a message with an equal version. One change can send several messages at the same version.
 
-Book money from the position row, not from the fill. `PositionUpdated` carries the full row with `side.premium_atoms`: the quote atoms you paid at open, protocol fee included (positive), or received after the fee (negative). Each row has a `revision`; apply a row only if its revision is newer than the stored one for the same `pda`. Position `state` is an object tagged by `type`: `open`, `funded`, `liquidated` (with `settlement_price` and `received`), `settled` (with `settlement`: `physical`, `not_exercised`, `cash`, or `collar` with its `zone`) or `terminal_pending` (with `slot` and `outcome`, display only).
+Book money from the position row, not from the fill. `PositionUpdated` carries the full row with `side.premium_atoms`. A positive value is the quote atoms that you paid at open, protocol fee included. A negative value is the quote atoms that you received after the fee. Each row has a `revision`. Apply a row only if its revision is newer than the stored revision for the same `pda`. Position `state` is an object tagged by `type`: `open`, `funded`, `liquidated` (with `settlement_price` and `received`), `settled` (with `settlement`: `physical`, `not_exercised`, `cash`, or `collar` with its `zone`) or `terminal_pending` (with `slot` and `outcome`, display only).
 
 ## On-chain responsibilities
 
 Quoting and the lifecycle above are entirely off-chain (WebSocket). Your only on-chain actions as a maker are funding-related:
 
 - `MakerDeposit` — deposit program quote balance; **required before quoting** (the fill's premium debit draws from it). [Layout](../reference/sandbox.md#on-chain-maker-instructions). `MakerWithdraw` retrieves idle balance.
-- `DepositFundsToPosition` — optional, after a fill where you hold a single physical option: fund the settlement leg (`open` → `funded`) to avoid the ITM-unfunded liquidation loss. If you hold a collar, the same instruction tops it up to the notional at `K2` until the market is finalized. Cash packages have no funded step. [Layout](../reference/sandbox.md#on-chain-maker-instructions).
-- `WithdrawFundsFromPosition` — optional, strictly before expiry: take that deposit back (`funded` → `open`), for example once the position is safely out of the money. The position then settles, or is liquidated in the money, as unfunded. [Layout](../reference/sandbox.md#withdrawfundsfromposition).
+- `DepositFundsToPosition` — optional, after a fill where you hold a single physical option. Fund the settlement leg (`open` → `funded`). This prevents the ITM-unfunded liquidation loss. If you hold a collar, the same instruction adds funds up to the notional at `K2`, until the market is finalized. Cash packages have no funded step. [Layout](../reference/sandbox.md#on-chain-maker-instructions).
+- `WithdrawFundsFromPosition` — optional, strictly before expiry. Take that deposit back (`funded` → `open`). For example, do this when the position is safely out of the money. The position then settles as unfunded, or someone liquidates it in the money as unfunded. [Layout](../reference/sandbox.md#withdrawfundsfromposition).
 
-You do **not** settle or liquidate. Publishing the settlement price and finalizing markets is operator-side; settlement is keeper-driven; liquidating ITM-unfunded physical positions is permissionless. Your downside is bounded — fund the settlement leg of a physical position, or a third party liquidates and fronts the taker payout. See [`../reference/protocol-flow.md`](../reference/protocol-flow.md) for the risk model.
+You do **not** settle or liquidate. The operator publishes the settlement price and finalizes markets. The keeper drives settlement. Anyone can liquidate ITM-unfunded physical positions. Your downside has a limit. Fund the settlement leg of a physical position. If you do not, a third party liquidates it and fronts the taker payout. See [`../reference/protocol-flow.md`](../reference/protocol-flow.md) for the risk model.
 
 ## Indicative pricing
 
-When indicative pricing is enabled on the server, a connected `/maker` session subscribed to `rfqs` with matching mint filters may receive `IndicativePricesRequest` for a call or a put (`kind`), once per taker side. There is no separate enrollment. `/maker/data` does not receive these requests. Prices are non-binding; reply with `IndicativePricesResponse` using the request ID and the request's `side`:
+The server can have indicative pricing enabled. Then a connected `/maker` session can receive `IndicativePricesRequest` for a call or a put (`kind`), once for each taker side. The session must subscribe to `rfqs` with matching mint filters. There is no separate enrollment. `/maker/data` does not receive these requests. Prices do not bind you. Reply with `IndicativePricesResponse`. Use the request ID and the `side` of the request:
 
 ```json
 {
@@ -263,7 +263,7 @@ When indicative pricing is enabled on the server, a connected `/maker` session s
 
 With `on_disconnect: "cancel_quotes"`, the engine removes the connection's active and retained non-winning quotes on disconnect; selected/executing obligations survive. With `keep_quotes`, resting quotes can remain fillable while offline. Resume restores server subscriptions; fresh auth requires restoring them. The server does not replay events missed during the disconnect window. Events already in flight can arrive again after recovery, so process lifecycle events idempotently by `order_id`.
 
-A graceful server stop first drains, then closes every RFQ whose order has not reached the keeper with `RfqUpdate` `closed` (`reason: "server_shutdown"`); your orders on it end with `lost`. An order already forwarded for execution is not closed and can still land on chain. After a crash nothing is closed: the engine starts empty and no RFQ, resting quote or selection survives. In both cases, treat the restart as a disconnect:
+A graceful server stop drains first. Then it closes each RFQ whose order did not reach the keeper, with `RfqUpdate` `closed` (`reason: "server_shutdown"`). Your orders on that RFQ end with `lost`. An order already forwarded for execution is not closed and can still land on chain. After a crash, the server closes nothing. The engine starts empty. No RFQ, resting quote or selection stays. In both cases, treat the restart as a disconnect:
 
 - Reconnect.
 - Do the recovery steps below.
@@ -338,7 +338,7 @@ Recover in this order after reauthentication. Use `/maker/data` for the data rea
 
 **4. Money.** Book premium from `premium_atoms` on the position rows: what you paid, fee included, or received.
 
-**5. Unfinished orders.** Do these steps for each local order that has no terminal outcome and is not in the Live set:
+**5. Unfinished orders.** Find each local order that has no terminal outcome and is not in the Live set. Do these steps for each such order:
 
 - Send `GetOrderStatus`.
 - Wait for the response before you send the next request.
