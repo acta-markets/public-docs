@@ -12,7 +12,7 @@ For JSON-layer integrations, see [`maker-quickstart.md`](maker-quickstart.md). M
 
 ```toml
 [dependencies]
-acta-maker-sdk = { version = "0.16.1", features = ["ws-client"] }
+acta-maker-sdk = { version = "0.18.1", features = ["ws-client"] }
 ```
 
 The SDK speaks WS protocol `1.0.0` (`WS_PROTOCOL_VERSION`). The wire is closed. Every field is present. A value that can be absent is a nullable field. Decoding rejects unknown message types, error codes, enum values and missing fields. This guide is for ordinary makers. Vault operators use the `vault` feature. See the [vault operator guide](vault-operator-guide.md).
@@ -221,7 +221,7 @@ your `shapes`. Skip the RFQs that you do not write.
   Cash packages settle in cash with no deposit. `PositionInfo`
   names the roles `writer` (you) and `holder` (the buyer). `chain::build_settle_position_ix`
   and `settle_position_sequence` settle a buy you wrote.
-- **Competition.** Vaults whose delegate holds `SIGN_WRITER_QUOTES` quote the same buys
+- **Competition.** Vaults quote the same buys
   and write from their collateral leg.
 
 See [`examples/taker_buy_quote.rs`](https://github.com/acta-markets/rust-maker-sdk/blob/main/examples/taker_buy_quote.rs).

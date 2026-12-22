@@ -86,7 +86,7 @@ Every RFQ, quote, position and trade carries `terms`: a `settlement` (`cash` or 
 - `physical` is one leg with ratio `±1`, or a collar: `put K1` and `call K2` with opposite ratios `±1`. `cash` is one to four legs whose call ratios sum to zero.
 - Strikes are 1e9-scaled. Every leg strike is a multiple of the underlying mint's `strike_tick` from `GetTokens`.
 - Every package trades in the one market of its pair and expiry. A market's `shapes` lists what its pair allows.
-- You can write for a taker who holds: a bought option, the call side of a collar, or a debit package. Then the collateral of your side locks from Maker PDA custody. Vaults with `SIGN_WRITER_QUOTES` quote the same packages.
+- You can write for a taker who holds: a bought option, the call side of a collar, or a debit package. Then the collateral of your side locks from Maker PDA custody. Vaults quote the same packages.
 - Cash packages settle in cash from `open` to `settled`. They have no funded state and no liquidation.
 
 Details: [Packages and terms](../reference/maker-api.md#packages-and-terms).

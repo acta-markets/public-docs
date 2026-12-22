@@ -288,7 +288,7 @@ The server answers with a `Reply` `subscribed { channels }`, listing the channel
 
 Selling a package is its legs negated. A call spread you buy is `call 150 +1, call 160 -1`; the one you sell is `call 150 -1, call 160 +1`. A protective collar for a holder of the underlying is `put K1 +1, call K2 -1`; the reverse collar is its negation. Legs may arrive in any order; the server sorts them by strike, then `call` before `put`, and echoes them in that order.
 
-A vault session needs `BUY_FROM_MAKERS` for a package it holds and `OPEN_AS_WRITER` for one it writes; a cash package whose holder depends on the price needs both. Without the bit the request fails with `vault_authorization_failed`. A vault pays premium from its quote leg; see the [vault operator guide](../quickstart/vault-operator-guide.md).
+A vault session whose key is the vault's governance or primary delegate can request any package the vault trades. For another key the request fails with `vault_authorization_failed`. A vault pays premium from its quote leg; see the [vault operator guide](../quickstart/vault-operator-guide.md).
 
 Admission rules for `RfqRequest`:
 

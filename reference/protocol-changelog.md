@@ -1,5 +1,40 @@
 # Protocol changelog
 
+## 2026-12-22: vault delegate without permission bits, cancel fee, fee on the whole premium
+
+On devnet since 2026-12-22. The WS protocol string stays `1.0.0`. SDKs: `acta-maker-sdk` 0.18.1 and
+`@acta-markets/ts-sdk` 0.15.0. Older SDKs build `CancelDeposit` and `VaultLiquidatePosition` with
+the wrong accounts for this program.
+
+**Fees.** The premium fee of a single option is `ceil(gross_premium * protocol_fee_bps_premium /
+10_000)`, on the whole premium. Before, it was rounded up per unit. At usual prices the fee changes
+by about 1 atom; at a very low unit price it no longer takes a large part of the premium. The volume
+fee, and the fee of cash packages and collars, do not change. See [Fees](protocol-flow.md#fees).
+
+**Vault delegate.** The delegate has no permission bits: governance or the primary delegate can do
+every trading, swap, funding and capital operation. Only the primary delegate signs quotes.
+`SetVaultDelegate` (47) takes only the new key (33 bytes) and works only in Idle. `VaultAuthSuccess`
+has no `permissions` field. Error `VaultPermissionDenied` (1075) is gone; another signer fails with
+`VaultDelegateInvalid` (1074).
+
+**Deposit cancel fee.** `CancelDeposit` (34) takes a ninth account, the vault's main ATA (writable).
+It pays `Vault.deposit_cancel_fee_bps` of the requested amount, rounded up, into the vault, while the
+vault is `normal`. The fee is at most 1%: 0.5% in a new vault, 0 in a vault created before this
+release. Acta sets it through the timelock (`SetVaultDepositCancelFee`, 97; event 96). Event 97,
+`VaultDepositCancelFeeCharged`, reports a charge. Withdrawal cancels pay no fee.
+
+**Vault rules.**
+
+- `VaultLiquidatePosition` (87) takes the GlobalConfig PDA as its last account and fails with
+  `ProtocolPaused` while the protocol is paused. `LiquidatePosition` stays open.
+- `RequestWithdraw` refuses a request only if its payout at the last share price is zero.
+- A waiting request no longer delays `SetVaultManagerStakeMinBps` and `SetVaultCapitalFallbackDelay`.
+
+**Standing orders.** A schedule change applies three rounds later, or four when it moves the
+deadline earlier in the week. The round in between is skipped. The owner is the only signer of
+`UpdateStandingOrder`; the operator key is gone. `build_settle_position_ix` in `acta-maker-sdk`
+0.18.1 settles a position that a standing order wrote.
+
 ## 2026-12-14: precise error codes, the protocol fee rounds up
 
 The program and the SDKs change; the WS protocol string stays `1.0.0`. SDKs: `acta-maker-sdk`

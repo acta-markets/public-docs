@@ -69,20 +69,19 @@ A standing order sells options from its owner's escrow without a session: covere
 | `lot` | The unit it sells, in underlying atoms; every sale is every whole lot the escrow covers. |
 | `min_apr_bps` | The net premium floor, above zero: a position opens only if the premium after the protocol fee is at least this APR of the notional over the time to expiry. The program rejects 0 on create and update. |
 | `cadence_weeks` | 1 or 2: the order is due every week or every second week of its asset's rounds. |
-| `operator` | A key that may update the terms and pause besides the owner; it cannot move funds. |
 | `paused` | A paused order is not sold. |
 
 The order is a program account `["order", owner, id]` with one escrow ATA per mint. Up to four positions can be live per order; a settled position frees its slot.
 
-**Rounds.** Each underlying asset has a schedule, the account `["standing_order_schedule", underlying_mint]`. It sets a weekly deadline (weekday and time of day, UTC), a lock of at most 6 h after the deadline, and the minimum size of an instant fill. Governance changes it through the timelock; a change applies from the second round after the current one. An order is due in the round after its creation, then every `cadence_weeks` rounds.
+**Rounds.** Each underlying asset has a schedule, the account `["standing_order_schedule", underlying_mint]`. It sets a weekly deadline (weekday and time of day, UTC), a lock of at most 6 h after the deadline, and the minimum size of an instant fill. Governance changes it through the timelock; a change applies three rounds later, or four when it moves the deadline earlier in the week, and the round in between is skipped. An order is due in the round after its creation, then every `cadence_weeks` rounds.
 
 **Pooled fill.** At the deadline the server reads the escrows of the asset's orders. It pools the orders that are due by market, side and strike, and opens one RFQ per pool with a [standing-order deal](maker-api.md#standing-order-deals) (`pooled: true`). The market is the last one of the pair that expires at least 4 h before each order's next round. Makers and vaults quote the whole quantity of a pool; the best quote wins after at most five minutes. The keeper then opens one position per order with `OpenPositionsForOrders`, written by the order and held by the buyer, at the quoted price; the net premium goes to the order's escrow. If the winner's side fails, the server falls back to the next best quote, at most three times, until `handout_end`.
 
 **Lock.** From the deadline until its pooled fill, or until the lock ends, a due order is locked:
 
 - a withdrawal of the mint the order sells takes only what was deposited after the deadline;
-- the owner cannot close the order;
-- deposits, the other mint and `paused` are free;
+- the owner cannot close or pause the order (`OrderLocked`);
+- deposits and the other mint are free;
 - new terms wait and apply in the order's next round. They also wait while the order has a position that has not expired.
 
 **Instant fill.** An order that is not locked can be sold on its own (`pooled: false`), for example after its creation, after a deposit, or when it got no pooled fill in its round. An instant fill needs the asset's minimum size. The program refuses an instant fill of a locked order and a pooled fill of an order that is not locked.
@@ -218,8 +217,7 @@ notional = scaled_quote_amount(strike, quantity)          (single option)
 volume_fee = ceil(notional * protocol_fee_bps_volume / 10_000)
 
 single option:
-  price_after_premium_fee_bps = |price| - ceil(|price| * protocol_fee_bps_premium / 10_000)
-  premium_fee = gross_premium - scaled_quote_amount(price_after_premium_fee_bps, quantity)
+  premium_fee = ceil(gross_premium * protocol_fee_bps_premium / 10_000)
   fee_total   = min(premium_fee, volume_fee)
 cash package, collar:
   fee_total   = volume_fee

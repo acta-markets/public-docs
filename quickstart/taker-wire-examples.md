@@ -678,7 +678,7 @@ A leg strike off the underlying's `strike_tick`:
 }
 ```
 
-A package the pair does not allow fails with `package_not_allowed`. Legs the program cannot open, such as unbounded calls or a constant payoff, fail to parse: the server answers `parse_error`. A vault session without the delegate permission for its side (`OPEN_AS_WRITER` to write, `BUY_FROM_MAKERS` to hold) fails with `vault_authorization_failed`.
+A package the pair does not allow fails with `package_not_allowed`. Legs the program cannot open, such as unbounded calls or a constant payoff, fail to parse: the server answers `parse_error`. A vault session whose key is no longer the vault's governance or primary delegate fails with `vault_authorization_failed`.
 
 ---
 

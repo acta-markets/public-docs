@@ -363,7 +363,7 @@ With `ud` underlying decimals, `qd` quote decimals and `quote(x) = x * quantity 
   - The holder chooses, and may top up at any time, after expiry too. So a collar writer above `K2` receives either `quote(K2)` and gives up all the underlying, or keeps `quantity - floor(quantity × (S - K2) / S)` underlying and receives no quote, worth the same at the fixing `S`. Book a written collar in both assets until it settles.
 - Gross premium: `floor(quote(|price|))` in quote atoms, from the payer to the other side.
 - Volume fee: `ceil(notional * protocol_fee_bps_volume / 10000)`. The notional is `quote(K)` for a single option, both sides' cash lock for a cash package, and `quote(K2)` for a collar.
-- Single option: protocol fee `min(premium fee, volume fee)`, where premium fee is `gross - floor(quote(|price| - ceil(|price| * protocol_fee_bps_premium / 10000)))`. Both fees round up, so rounding never favours a trader. Cash packages and collars pay the volume fee alone, since they often trade at zero cost.
+- Single option: protocol fee `min(premium fee, volume fee)`, where premium fee is `ceil(gross * protocol_fee_bps_premium / 10000)`. Both fees round up, so rounding never favours a trader. Cash packages and collars pay the volume fee alone, since they often trade at zero cost.
 - The receiver nets `gross - fee`; when the fee exceeds the premium, the payer covers the rest. `protocol_fee_bps_premium` and `protocol_fee_bps_volume` are the quote token's `protocol_fees` in `GET /api/v1/tokens`.
 
 Worked example. A call spread 100 to 120 bought by the taker on 1 SOL (`quantity` 1000000000, `ud` 9, `qd` 6) at `price` 5000000000, volume fee 10 bps:
@@ -466,8 +466,8 @@ each as a regular `RfqBroadcast` with a `standing_order` deal:
 - The program checks every order at the hand-out: the strike is the order's strike, the net
   premium meets the order's minimum yield, and the market expires at least 4 h before the
   order's next round. An instant fill also needs the asset's minimum size.
-- A vault bids the same way over `/vault`, as holder through its delegate
-  (`SIGN_HOLDER_QUOTES`, `maker_owner` the vault PDA). It pays the premiums from its quote-mint leg
+- A vault bids the same way over `/vault`, as holder through its primary delegate
+  (`maker_owner` is the vault PDA). It pays the premiums from its quote-mint leg
   and holds every position; each one passes the vault's admission. Caps hold one position per
   order of the auction.
 

@@ -201,7 +201,7 @@ re-read the HTTP routes.
 ### VaultCatalogChanged
 
 Sent on the `vaults` channel to maker and taker sessions after a vault is created, gets a new delegate
-key (`SetVaultDelegate` with another key) or is closed. Changing only the delegate's rights does not send it.
+key (`SetVaultDelegate` with another key) or is closed.
 It carries only the vault address; re-list vaults (`GET /api/v1/vaults`) to pick up the change.
 `/vault` operator sessions do not receive it.
 
@@ -370,7 +370,7 @@ Validate the entire challenge **before invoking the signer**. Require the exact 
 
 After validation, sign the original UTF-8 bytes without normalization, additional prefix or hashing. The fixed text already supplies the authentication domain. Signing arbitrary endpoint text with the order key can authorize an order instead of authentication.
 
-Rust SDK (`acta-maker-sdk` 0.16.1) and TS SDK (`@acta-markets/ts-sdk` 0.13.1) validate authentication messages before invoking signers in their managed clients. Raw Rust clients use `validate_maker_auth_challenge`, or `validate_vault_auth_challenge(challenge, operator, vault)` for a vault session; raw TS clients use `validateAuthChallenge`, which checks the grammar of the maker and taker formats and rejects the vault format, and `assertVaultAuthChallenge(challenge, operator, vault)` for a vault session. This does not establish endpoint trust or prevent relay of a genuine server challenge.
+Rust SDK (`acta-maker-sdk` 0.18.1) and TS SDK (`@acta-markets/ts-sdk` 0.15.0) validate authentication messages before invoking signers in their managed clients. Raw Rust clients use `validate_maker_auth_challenge`, or `validate_vault_auth_challenge(challenge, operator, vault)` for a vault session; raw TS clients use `validateAuthChallenge`, which checks the grammar of the maker and taker formats and rejects the vault format, and `assertVaultAuthChallenge(challenge, operator, vault)` for a vault session. This does not establish endpoint trust or prevent relay of a genuine server challenge.
 
 ### AuthChallenge (client -> server)
 
@@ -876,7 +876,7 @@ receives a code outside this set fails to decode the frame.
 | `sponsored_tx_not_ready` | Generic | `retry` | The sponsored transaction is not ready yet |
 | `invalid_signed_tx` | Generic | `fix_request` | The signed transaction does not decode or match |
 | `invalid_amount` | Generic | `fix_request` | The swap amount is not a positive u64 string |
-| `vault_authorization_failed` | Generic | `reauthenticate` | Vault authorization is no longer valid, or the operator lacks the bit for this side (`OPEN_AS_WRITER` to sell, `BUY_FROM_MAKERS` to buy); permissions are read at authentication |
+| `vault_authorization_failed` | Generic | `reauthenticate` | Vault authorization is no longer valid, or the operator is not the vault's governance or primary delegate |
 | `vault_projection_unavailable` | Generic | `retry` | Vault state is temporarily unavailable |
 | `vault_safety_mode` | Generic | `stop` | Vault safety mode forbids the action |
 | `vault_pending_capital` | Generic | `stop` | The idle capital window must be closed and unpriced |
@@ -1107,7 +1107,7 @@ rejected, never clamped. Compound replies share one page budget across their
 collections. Scalars repeat on each page. Token-market strike lists can span
 pages; merge fragments by market PDA, `kind` and `side`.
 
-Rust SDK `0.16.1` and TypeScript SDK `0.13.1` use one shared `fetch_all` or
+Rust SDK `0.18.1` and TypeScript SDK `0.15.0` use one shared `fetch_all` or
 `fetchAllPages` helper. Their normal list methods collect every page. Use an
 explicit page method for incremental UI loading, such as
 `getPositionsPageAsync` in TypeScript. Raw WS `request` methods return one page.

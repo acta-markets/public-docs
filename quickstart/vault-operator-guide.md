@@ -1,6 +1,6 @@
 # Vault operator guide
 
-This guide is for the key that runs an Acta vault with the Rust SDK (`acta-maker-sdk` 0.16.1, features `vault`, `chain-rpc` and `http`). Give the key its rights and start one client. Then quote, sign fills and swaps, and let the SDK run the capital cycle. The SDK does authentication and reconnects. It also does connection epochs, mint decimals, lookup tables for the trades it runs and the deposit-window clock. Read-only vault data is on the [HTTP API](../reference/http-api.md#vaults).
+This guide is for the key that runs an Acta vault with the Rust SDK (`acta-maker-sdk` 0.18.1, features `vault`, `chain-rpc` and `http`). Give the key its rights and start one client. Then quote, sign fills and swaps, and let the SDK run the capital cycle. The SDK does authentication and reconnects. It also does connection epochs, mint decimals, lookup tables for the trades it runs and the deposit-window clock. Read-only vault data is on the [HTTP API](../reference/http-api.md#vaults).
 
 A vault is a share-accounted pool for one token pair. Deposits, withdrawals, equity and share price are in the **main** mint. **second** is the other token. The vault trades any Acta market whose `(underlying, quote)` is `{main, second}`, as writer or holder. It trades in every package that the pair allows: single options, collars, cash packages of up to four legs. See [Protocol flow](../reference/protocol-flow.md#packages). Each payment comes from the leg that holds its mint.
 
@@ -8,22 +8,14 @@ Capital moves in cycles. Every position of one cycle has the same expiry. Deposi
 
 The runnable versions are the crate's examples: `vault_operator` (quoting, swaps and the capital cycle, `cargo run --example vault_operator --features vault,http,chain-rpc`) and `vault_capital` (the capital cycle alone).
 
-## 1. Key and permissions
+## 1. Operator key
 
-The operator key is the vault's governance key or its primary delegate. Governance sets the delegate key and its permission bits with `SetVaultDelegate` (opcode 47). The key and bits are in the vault (`primary_delegate`, `delegate_permissions`) and do not expire. Governance can change the bits of the same key in any state, `0` included (a delegate without rights). Governance can set a new key only in Idle, not in Closing, EmergencyUnwind or WithdrawOnly. A vault created before this release keeps a legacy `VaultDelegate` account that nothing reads. Its delegate has no rights until the Acta cold authority runs `MigrateAccounts` (opcode 62). This instruction copies the rights into the vault.
+The operator key is the vault's governance key or its primary delegate (`primary_delegate` in the vault). The delegate has no permission bits: it can do each trading, swap, funding and capital operation that governance can do. Two rules are different:
 
-| Bit | Name | Needed to |
-|---|---|---|
-| `1` | `OPEN_AS_WRITER` | Write as taker: send an RFQ for a package the vault writes |
-| `2` | `SIGN_HOLDER_QUOTES` | Quote RFQs whose taker writes (the vault holds), including the standing-order auction |
-| `4` | `FUND_HOLDER` | Fund a physical option the vault holds, to exercise it |
-| `8` | `REBALANCE` | Rebalance swaps; liquidate other parties' positions with the vault's capital |
-| `16` | `PROCESS_CAPITAL` | Price equity, process requests, finalize the cycle (capital cycle) |
-| `32` | `SET_DEPOSIT_WINDOW` | Open and close the deposit window (capital cycle) |
-| `64` | `SIGN_WRITER_QUOTES` | Quote RFQs whose taker holds (a wallet or a vault buys what the vault writes). The quote signature alone commits vault collateral |
-| `128` | `BUY_FROM_MAKERS` | Hold as taker: send an RFQ for a package the vault holds |
+- Only the primary delegate signs quotes. If governance must quote, make the governance key the primary delegate too.
+- Only governance sets policy, sets the delegate, starts Closing and runs `recovery` and `closing` swaps.
 
-A governance key quotes only if two conditions are true. It is also the primary delegate. The bits of the vault include the quote bit.
+Governance sets the delegate with `SetVaultDelegate` (opcode 47, `VaultManager::set_delegate(delegate)`). It must be a new, non-zero key. The program accepts it only in Idle, and not in Closing, EmergencyUnwind or WithdrawOnly. The delegate does not expire.
 
 The `capabilities` of the vault (on `/api/v1/vaults/{pda}`) limit what it can trade. The program checks them at open, for each vault on its own side:
 
@@ -79,7 +71,7 @@ let client = VaultOperatorClient::spawn(config)?;
 client.wait_until_ready().await?;
 ```
 
-`ShapeSet` picks the RFQs you receive: `PHYSICAL` single options, `ALL` also collars and cash packages. One `/vault` session serves one vault. Two events end the first session with `vault_session_invalidated` (close `4007`): a second session for the same vault, or a change to the delegate key or bits of the vault. The server then cancels the quotes of that session. The client authenticates again under the new rights. One key can run many vaults, with one client for each. `VaultFleet` lists the vaults that the key can run (`GET /api/v1/vaults?delegate=<operator>`). It refreshes the list on every catalog change.
+`ShapeSet` picks the RFQs you receive: `PHYSICAL` single options, `ALL` also collars and cash packages. One `/vault` session serves one vault. Two events end the first session with `vault_session_invalidated` (close `4007`): a second session for the same vault, or a change of the delegate key of the vault. The server then cancels the quotes of that session. The client then authenticates again, if its key is still an operator of the vault. One key can run many vaults, with one client for each. `VaultFleet` lists the vaults that the key can run (`GET /api/v1/vaults?delegate=<operator>`). It refreshes the list on every catalog change.
 
 **The capital cycle** runs beside the session while the client runs. It runs on every vault projection change, and at least every 10 s. Each time, it reads the vault account and sends at most one step. The operator key signs and pays for the step (`PROCESS_CAPITAL` and `SET_DEPOSIT_WINDOW`, or governance):
 
@@ -159,14 +151,14 @@ client.close().await?;
 - **Price.** `SignedPrice` per package unit, from the side of the taker. If it is positive, the taker pays the vault. If it is negative, the vault pays. `maker_owner` is the vault. `sign_quote` sets it and signs with the operator key. The vault signs only the quote. If the quote wins, the taker signs the transaction.
 - **Skip, do not stop**, on `ValidUntilAfterMarketExpiry`, `Terms` (a price that the program does not open) and `PremiumRoundsToZero`. These errors mean that the quote does not fit this RFQ. `NotReady` means the connection changed since the message arrived; the next RFQs come in the new epoch.
 - **Validity.** The venue is the quote window (`QuoteWindow`). At signing, `valid_until` must be at least `now + min_quote_validity_seconds`. The signer refuses a quote whose selection cutoff (`valid_until − settlement_buffer_seconds`) is in the past. A selected quote binds the vault until `valid_until`.
-- **Which RFQs arrive.** Both sides arrive on the `vaults` channel, within `shapes`. A side arrives only if the key holds its quote bit (`client.can_maker()` to hold, `client.can_write_buys()` to write). In Idle, any expiry arrives. In Active, only the expiry of the cycle arrives. The server does not send a buy if the last observed leg balance of the vault cannot cover its collateral.
+- **Which RFQs arrive.** Both sides arrive on the `vaults` channel, within `shapes`. In Idle, any expiry arrives. In Active, only the expiry of the cycle arrives. The server does not send a buy if the last observed leg balance of the vault cannot cover its collateral.
 - **Standing orders.** An RFQ with a [`standing_order` deal](../reference/maker-api.md#standing-order-deals) is a sell RFQ: quote it as holder for the whole quantity. The quote must stay valid past the end of quoting and no later than `handout_end`. The deal's `pooled` tells a round's pooled auction from the instant auction of one order. If it wins, the keeper hands it out to the standing orders, one position for each. The vault holds these positions. See the `vault_standing_order_quote` example.
 - **Stop.** `OnDisconnect::CancelQuotes` cancels on a dropped connection; `cancel_all_quotes` cancels before you close. A cancel refuses only your own selected quote (`QuoteLocked`, action `reconcile`): it ends `filled` or `released`.
-- **Vault to vault.** Writer and holder must be two distinct vaults, each checked for its own bits and cycle.
+- **Vault to vault.** Writer and holder must be two distinct vaults, each checked for its own signer and cycle.
 
 **Trading as taker.** `client.trade_rfq(&chain, &trade, epoch, &gate, &mut desk)` runs one trade. It does these steps:
 
-1. It checks the bit of the side (`OPEN_AS_WRITER` to write, `BUY_FROM_MAKERS` to hold).
+1. It checks that the session is ready and authenticated (`client.is_authorized()`).
 2. It sends the RFQ.
 3. It offers each quote to your `TradeDesk::take`, and accepts the first quote that you take.
 4. It verifies, signs and submits the served transaction. It reads the counterparty and lookup tables from chain.
@@ -175,16 +167,16 @@ client.close().await?;
 
 ## 4. Fills and swaps
 
-**Who signs what.** The server sends `SponsoredTxToSign` only to the RFQ's taker. A vault that quotes (section 3) signs only its quote. This is an Ed25519 signature over the order id, under `SIGN_HOLDER_QUOTES` or `SIGN_WRITER_QUOTES`. The taker signs the transaction. The keeper pays for it and co-signs it. The operator of the vault signs a transaction only when the vault is the taker: the vault sent the RFQ and accepted a quote.
+**Who signs what.** The server sends `SponsoredTxToSign` only to the RFQ's taker. A vault that quotes (section 3) signs only its quote. This is an Ed25519 signature over the order id, by the primary delegate. The taker signs the transaction. The keeper pays for it and co-signs it. The operator of the vault signs a transaction only when the vault is the taker: the vault sent the RFQ and accepted a quote.
 
 | The vault | Quote from | Transaction | Intent | Signed by |
 |---|---|---|---|---|
-| writes as taker (`OPEN_AS_WRITER`) | a maker | `OpenPositionForVaultWriter` / `OpenStructureForVaultWriter` | `Sale` | the vault operator |
-| writes as taker (`OPEN_AS_WRITER`) | another vault | `OpenPositionBetweenVaults` / `OpenStructureBetweenVaults`, side 0 | `BetweenVaults` | the vault operator |
-| holds as taker (`BUY_FROM_MAKERS`) | a maker | `OpenPositionForVaultTakerBuy` / `OpenStructureForVaultTakerBuy` | `Purchase` | the vault operator |
-| holds as taker (`BUY_FROM_MAKERS`) | another vault | `OpenPositionBetweenVaults` / `OpenStructureBetweenVaults`, side 1 | `PurchaseFromVault` | the vault operator |
-| holds as maker (`SIGN_HOLDER_QUOTES`) | its own quote | `OpenPositionForVaultHolder` / `OpenStructureForVaultHolder` | `Fill` | the taker wallet, which checks it |
-| writes as maker (`SIGN_WRITER_QUOTES`) | its own quote | `OpenPositionForVaultWriter` / `OpenStructureForVaultWriter`, holder byte 1 | `Buy` | the buying wallet, which checks it |
+| writes as taker | a maker | `OpenPositionForVaultWriter` / `OpenStructureForVaultWriter` | `Sale` | the vault operator |
+| writes as taker | another vault | `OpenPositionBetweenVaults` / `OpenStructureBetweenVaults`, side 0 | `BetweenVaults` | the vault operator |
+| holds as taker | a maker | `OpenPositionForVaultTakerBuy` / `OpenStructureForVaultTakerBuy` | `Purchase` | the vault operator |
+| holds as taker | another vault | `OpenPositionBetweenVaults` / `OpenStructureBetweenVaults`, side 1 | `PurchaseFromVault` | the vault operator |
+| holds as maker | its own quote | `OpenPositionForVaultHolder` / `OpenStructureForVaultHolder` | `Fill` | the taker wallet, which checks it |
+| writes as maker | its own quote | `OpenPositionForVaultWriter` / `OpenStructureForVaultWriter`, holder byte 1 | `Buy` | the buying wallet, which checks it |
 
 Each pair names one instruction. The single and the structure share opcode 41, 42, 82 or 61. The data length tells them apart. `OpenPositionBetweenVaults` (61) ends with a side byte. The byte is `0` when the delegate of the writer vault takes the quote of the holder vault. It is `1` when the delegate of the holder vault buys.
 
@@ -212,7 +204,7 @@ client.submit_signed_sponsored_tx(signed).await?;
 
 `terms` are the open terms the program stores, rebuilt from the accepted quote: `VaultOpenTerms::Physical(VaultTradeTerms)` for a single option, `VaultOpenTerms::Structure(VaultStructureTerms)` for a cash package or collar, with the `ChainTerms` that `Terms::open(price)` returns. `side` is `Buy` when the taker holds, `Sell` otherwise. `vault` is `VaultManager::from_vault(program_id, operator, &vault_account)`; `maker_quote_signer` is the maker's `quote_signing` key (`GET /api/v1/makers` or its Maker account).
 
-**Swaps** (`REBALANCE`; `recovery` and `closing` modes need governance and swap only second to main). In `active` before expiry, rebalance works in either direction while the vault has an open position. In `processing_capital` before equity, rebalance works only second to main.
+**Swaps** (the delegate or governance; `recovery` and `closing` modes need governance and swap only second to main). In `active` before expiry, rebalance works in either direction while the vault has an open position. In `processing_capital` before equity, rebalance works only second to main.
 
 ```rust
 let quote = client.swap_quote(request.clone()).await?; // SwapQuoteData: mode, direction, amount, slippage_bps
@@ -310,26 +302,26 @@ While something is staged, equity, cycle finalization, final withdrawal, startin
 
 ### Funding bought options
 
-A physical option the vault holds is not funded at open. To exercise it in the money, fund it before expiry (`FUND_HOLDER`) from the matching leg. For a call, fund strike × quantity in quote. For a put, fund the quantity in underlying. After finalization, anyone can liquidate an unfunded ITM position, and the vault loses the intrinsic value. Nobody can liquidate a position that the vault bought as taker from a maker or vault (82-85). That position settles as not exercised. Cash packages and collars need no funding.
+A physical option the vault holds is not funded at open. To exercise it in the money, fund it before expiry from the matching leg. For a call, fund strike × quantity in quote. For a put, fund the quantity in underlying. After finalization, anyone can liquidate an unfunded ITM position, and the vault loses the intrinsic value. Nobody can liquidate a position that the vault bought as taker from a maker or vault (82-85). That position settles as not exercised. Cash packages and collars need no funding.
 
 `ChainClient::unfunded_positions(vault)` lists the `open` positions the vault holds, cash packages included; skip anything that is not a single physical option. `VaultManager::fund_holder_position(&VaultPositionRef { .. })` builds `FundPositionForVaultHolder`; the operator signs and pays.
 
 ### Liquidating with the vault
 
-With `REBALANCE` (or governance), `VaultManager::liquidate_position(&position, &market)` builds `VaultLiquidatePosition` (87). After finalization, the vault pays the writer of an unfunded ITM covered call or cash-secured put of another party. Then the vault takes its collateral. The vault must be `active` or `settling`, and `normal`. The mints of the market must be the pair of the vault. The vault never liquidates its own positions, taker buys, cash packages or collars.
+`VaultManager::liquidate_position(&position, &market)` builds `VaultLiquidatePosition` (87). After finalization, the vault pays the writer of an unfunded ITM covered call or cash-secured put of another party. Then the vault takes its collateral. The vault must be `active` or `settling`, and `normal`. While the protocol is paused, the program refuses this instruction with `ProtocolPaused`; the public `LiquidatePosition` stays open. The mints of the market must be the pair of the vault. The vault never liquidates its own positions, taker buys, cash packages or collars.
 
 ## 5. Closing and fallback
 
 Governance calls `StartVaultShutdown` from safety `normal`; it is irreversible. Closing blocks new positions and share minting; withdrawals and cancellations stay open and existing positions run to settlement. After the last position closes, governance converts second to main (swap mode `closing`). `FinalizeVaultShutdown` assesses fees once and moves the vault to `withdraw_only`; it needs zero positions and only dust in second. Governance may send it at once; the capital cycle sends it after `closing_started_at + capital_fallback_delay_seconds`, which is also when anyone may. Management fees stop at `closing_started_at`; deposit refunds are public in Closing and WithdrawOnly.
 
-**Fallback.** Each capital step needs governance or `PROCESS_CAPITAL` until `active_expiry + capital_fallback_delay_seconds`. The default delay is 43,200 s, and the range is 0–259,200 s. Acta sets it through the protocol timelock. After the delay, anyone can send the step. In Idle, the delay starts from the `created_at` of each request. The fallback does not swap. A large second balance still needs `REBALANCE` or governance before the vault can price equity.
+**Fallback.** Each capital step needs governance or the delegate until `active_expiry + capital_fallback_delay_seconds`. The default delay is 43,200 s, and the range is 0–259,200 s. Acta sets it through the protocol timelock. A new delay also applies to requests that already wait. After the delay, anyone can send the step. In Idle, the delay starts from the `created_at` of each request. The fallback does not swap. A large second balance still needs a swap by the delegate or governance before the vault can price equity.
 
 If the operator disappears:
 
 - No new positions or rebalances occur.
 - Anyone can settle positions. Anyone can liquidate unfunded ITM physical options that the vault holds. If the vault bought them as taker, they settle as not exercised.
 - After the delay, anyone can run the capital steps.
-- Closing needs governance. Governance can do everything that the delegate did. It can set the bits of the delegate to `0` at once, and replace the delegate in the next Idle.
+- Closing needs governance. Governance can do everything that the delegate did. It can replace the delegate in the next Idle.
 
 Acta cold or the guardian can freeze a vault. A frozen vault has no deposits, opens or rebalances. Settlement, funding, withdrawals and capital processing continue. Only cold can unfreeze, or start the irreversible `EmergencyUnwind`. `EmergencyUnwind` blocks funding and ends in `withdraw_only`.
 
@@ -346,7 +338,7 @@ Common causes of a failed pass:
 
 - A stale Pyth price. Retry after the next update, or push your own.
 - Main below the queued withdrawals. Rebalance.
-- Missing `PROCESS_CAPITAL` / `SET_DEPOSIT_WINDOW`.
+- The operator key is no longer the primary delegate or governance.
 - No SOL on the operator key.
 
 If no line comes while the vault waits, usually a staged swap must be unstaged. `GET /api/v1/vaults/{pda}` returns `next_capital_step`. This is the step that the state of the vault requires: `compute_equity`, `process_deposits`, `process_withdrawals`, `finalize_cycle`, `await_unstage`, `finalize_shutdown`, `unlock_manager_stake`, `close_vault`, or `none` when you choose the window.
@@ -354,8 +346,8 @@ If no line comes while the vault waits, usually a staged swap must be unstaged. 
 Session and trading errors:
 
 - `VaultRequestError::delivery()`: `NotForwarded` means the command did not reach the server; `Unknown` means it may have, so read state before resending. `ManagedWsError::is_definitely_unsent()` is the same test for quotes and cancels.
-- `vault_authorization_failed`: the key lacks the bit for that side; `vault_missing_capability`: the vault lacks the capability.
-- `vault_session_invalidated` (close `4007`): the delegate key or bits changed; the client authenticates again under the new ones.
+- `vault_authorization_failed`: the key is not an operator of the vault; `vault_missing_capability`: the vault lacks the capability.
+- `vault_session_invalidated` (close `4007`): the delegate key changed, or a second session started for the vault.
 - `VaultProjectionAdvanced` on `client.subscribe_projections()` means that the HTTP row of the vault changed. Then reload `/api/v1/vaults/{pda}`. Also reload it after every reconnect, because the server does not send missed notifications again.
 
 ## Prices
