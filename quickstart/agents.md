@@ -7,11 +7,11 @@ Examples use the TypeScript SDK (`@acta-markets/ts-sdk` 0.13.1 or later).
 ## MCP server
 
 An LLM agent can also trade through Acta's MCP server, [`@acta-markets/mcp`](https://www.npmjs.com/package/@acta-markets/mcp)
-0.6.1. It runs on your machine over stdio. On its first call it makes its own devnet wallet in
+0.7.0. It runs on your machine over stdio. On its first call it makes its own devnet wallet in
 `~/.acta-mcp`, so setup needs no key.
 
 ```bash
-claude mcp add --scope user acta -- npx -y @acta-markets/mcp@0.6.1
+claude mcp add --scope user acta -- npx -y @acta-markets/mcp@0.7.0
 ```
 
 A read-only server, which holds no key and cannot trade, is at `https://devnet.acta.markets/mcp`
